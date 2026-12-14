@@ -1,25 +1,6 @@
 // src/pages/dealer/DealerStaffManagementPage.tsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Button,
-  Card,
-  Col,
-  DatePicker,
-  Empty,
-  Form,
-  Input,
-  Modal,
-  Popconfirm,
-  Row,
-  Select,
-  Space,
-  Spin,
-  Statistic,
-  Switch,
-  Table,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, Button, Card, Col, DatePicker, Empty, Form, Input, Modal, Popconfirm, Row, Select, Space, Spin, Statistic, Switch, Table, Tag, Typography } from 'antd';
 import dayjs from 'dayjs';
 import {
   AddCircleIcon,
@@ -32,11 +13,13 @@ import {
   UserGroupIcon,
 } from '../../components/common/hugeIcons';
 import { retailerService } from '../../services/retailerService';
+import { shiftOperationsService } from '../../services/shiftOperationsService';
 import { getApiErrorMessage } from '../../services/apiClient';
 import { showToast } from '../../utils/toast';
 import { HugeIcon } from '../../components/common/HugeIcon';
 import { useAppSelector } from '../../redux/hooks';
 import { hasPermission } from '../../utils/permissions';
+import { findAssignmentConflicts, formatTime12h, isOvernightShift } from '../../utils/shiftCalculations';
 import type {
   BackendShiftType,
   DispensingPointResponse,
@@ -76,6 +59,7 @@ export const DealerStaffManagementPage: React.FC = () => {
   const [staffModalOpen, setStaffModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffProfileResponse | null>(null);
   const [assignModalStaff, setAssignModalStaff] = useState<StaffProfileResponse | null>(null);
+  const [assignConflictError, setAssignConflictError] = useState<string | null>(null);
 
   const [staffForm] = Form.useForm();
   const [assignForm] = Form.useForm();
@@ -109,7 +93,7 @@ export const DealerStaffManagementPage: React.FC = () => {
           retailerService.getDispensingPoints(selectedStationId),
         ]);
         setAssignments(assigns);
-        setShiftConfigs(configs);
+        setShiftConfigs(shiftOperationsService.mergeShiftConfigs(configs));
         setNozzles(points);
       }
     } catch (err) {
@@ -225,32 +209,80 @@ export const DealerStaffManagementPage: React.FC = () => {
 
   const handleOpenAssignModal = (record: StaffProfileResponse) => {
     setAssignModalStaff(record);
+    setAssignConflictError(null);
     assignForm.resetFields();
+    const firstActiveConfig = shiftConfigs.find((c) => c.isActive ?? c.active ?? true) || shiftConfigs[0];
     assignForm.setFieldsValue({
-      shiftConfigId: shiftConfigs[0]?.id,
-      dispensingPointId: nozzles.find((n) => n.isActive ?? n.active ?? true)?.id,
+      shiftConfigId: firstActiveConfig?.id,
+      nozzleIds: [],
       shiftDate: dayjs(),
     });
   };
 
   const handleCreateAssignment = async (values: {
     shiftConfigId: string;
-    dispensingPointId?: string;
+    nozzleIds?: string[];
     shiftDate: dayjs.Dayjs;
     notes?: string;
   }) => {
     if (!assignModalStaff || !selectedStationId) return;
+    setAssignConflictError(null);
+
+    const targetCfg = shiftConfigs.find((c) => c.id === values.shiftConfigId);
+    if (!targetCfg) {
+      setAssignConflictError('Please select a valid shift template.');
+      return;
+    }
+
+    const shiftDateStr = values.shiftDate.format('YYYY-MM-DD');
+    const selectedNozzleIds = values.nozzleIds && values.nozzleIds.length > 0 ? values.nozzleIds : [];
+
+    const { staffConflicts, nozzleConflicts } = findAssignmentConflicts({
+      shiftDate: shiftDateStr,
+      shiftConfig: targetCfg,
+      staffProfileId: assignModalStaff.id,
+      nozzleIds: selectedNozzleIds,
+      existingAssignments: assignments,
+      shiftConfigs,
+    });
+
+    if (staffConflicts.length > 0 || nozzleConflicts.length > 0) {
+      const msgs: string[] = [];
+      if (staffConflicts.length > 0) {
+        msgs.push(`${assignModalStaff.fullName} already has an overlapping shift (${staffConflicts[0].shiftName}) on ${shiftDateStr}.`);
+      }
+      if (nozzleConflicts.length > 0) {
+        msgs.push(`Nozzle "${nozzleConflicts[0].dispensingPointName}" is already assigned to ${nozzleConflicts[0].staffName}.`);
+      }
+      setAssignConflictError(msgs.join(' '));
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await retailerService.createShiftAssignment({
-        stationId: selectedStationId,
-        shiftConfigId: values.shiftConfigId,
-        staffProfileId: assignModalStaff.id,
-        dispensingPointId: values.dispensingPointId,
-        shiftDate: values.shiftDate.format('YYYY-MM-DD'),
-        notes: values.notes,
-      });
-      showToast.success(`Shift & nozzle assigned to ${assignModalStaff.fullName}`);
+      if (selectedNozzleIds.length === 0) {
+        await retailerService.createShiftAssignment({
+          stationId: selectedStationId,
+          shiftConfigId: values.shiftConfigId,
+          staffProfileId: assignModalStaff.id,
+          shiftDate: shiftDateStr,
+          notes: values.notes,
+        });
+      } else {
+        await Promise.all(
+          selectedNozzleIds.map((nozzleId) =>
+            retailerService.createShiftAssignment({
+              stationId: selectedStationId,
+              shiftConfigId: values.shiftConfigId,
+              staffProfileId: assignModalStaff.id,
+              dispensingPointId: nozzleId,
+              shiftDate: shiftDateStr,
+              notes: values.notes,
+            })
+          )
+        );
+      }
+      showToast.success(`Shift & nozzle(s) assigned to ${assignModalStaff.fullName}`);
       setAssignModalStaff(null);
       await loadStationStaffData();
     } catch (err) {
@@ -593,22 +625,30 @@ export const DealerStaffManagementPage: React.FC = () => {
         destroyOnClose
       >
         <Form form={assignForm} layout="vertical" onFinish={handleCreateAssignment}>
+          {assignConflictError && (
+            <Alert type="error" showIcon message="Assignment Conflict" description={assignConflictError} style={{ marginBottom: 12 }} />
+          )}
           <Form.Item name="shiftDate" label="Shift Date" rules={[{ required: true }]}>
             <DatePicker style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item name="shiftConfigId" label="Shift Template" rules={[{ required: true }]}>
             <Select
               placeholder="Select configured shift"
-              options={shiftConfigs.map((sc) => ({
-                value: sc.id,
-                label: `${sc.name} (${sc.startTime} - ${sc.endTime})${sc.isOvernight || sc.overnight ? ' [Overnight]' : ''}`,
-              }))}
+              options={shiftConfigs
+                .filter((sc) => sc.isActive ?? sc.active ?? true)
+                .map((sc) => ({
+                  value: sc.id,
+                  label: `${sc.name} (${formatTime12h(sc.startTime)} - ${formatTime12h(sc.endTime)})${
+                    isOvernightShift(sc.startTime, sc.endTime) ? ' [Overnight]' : ''
+                  }`,
+                }))}
             />
           </Form.Item>
-          <Form.Item name="dispensingPointId" label="Assigned Nozzle">
+          <Form.Item name="nozzleIds" label="Assigned Nozzles (Select one or multiple)">
             <Select
+              mode="multiple"
               allowClear
-              placeholder="Select nozzle (optional)"
+              placeholder="Select nozzle(s) (optional)"
               options={nozzles
                 .filter((n) => n.isActive ?? n.active ?? true)
                 .map((n) => ({ value: n.id, label: `${n.pointCode} — ${n.name}` }))}

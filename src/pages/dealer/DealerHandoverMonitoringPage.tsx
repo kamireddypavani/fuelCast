@@ -24,38 +24,38 @@ import {
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
 import {
-  Alert02Icon,
-  ArrowLeftRightIcon,
-  CheckmarkCircle02Icon,
-  Clock01Icon,
-  Moon02Icon,
-  RefreshIcon,
-  Shield01Icon,
-  ViewIcon,
-} from '../../components/common/hugeIcons';
+  AlertTriangle,
+  ArrowLeftRight,
+  CheckCircle2,
+  Clock,
+  Eye,
+  Moon,
+  RefreshCw,
+  Shield,
+} from 'lucide-react';
 import { retailerService } from '../../services/retailerService';
+import { shiftOperationsService } from '../../services/shiftOperationsService';
 import { getApiErrorMessage } from '../../services/apiClient';
 import { mapFuelTypeLabel } from '../../services/mappers';
 import { showToast } from '../../utils/toast';
-import { HugeIcon } from '../../components/common/HugeIcon';
 import { AuthenticatedImage } from '../../components/common/AuthenticatedImage';
 import { useAccessibleStations } from '../../hooks/useAccessibleStations';
 import { useAppSelector } from '../../redux/hooks';
 import { canApproveCorrections } from '../../utils/permissions';
+import {
+  calculateFuelSold,
+  formatCurrencyInr,
+  getOperationalStatusTagColor,
+  mapHandoverOperationalStatus,
+} from '../../utils/shiftCalculations';
 import type {
-  BackendHandoverStatus,
   DispensingPointResponse,
+  MeterReadingResponse,
   ShiftHandoverResponse,
 } from '../../types/api';
+import type { HandoverExtendedRecord, ShiftOperationalStatus, ShiftPaymentCollection } from '../../types/shift';
 
 const { Title, Text } = Typography;
-
-const STATUS_TAG_MAP: Record<BackendHandoverStatus, { color: string; label: string }> = {
-  PENDING: { color: 'processing', label: 'PENDING' },
-  COMPLETED: { color: 'success', label: 'COMPLETED' },
-  DISCREPANCY: { color: 'error', label: 'DISCREPANCY' },
-  RESOLVED: { color: 'purple', label: 'RESOLVED' },
-};
 
 export const DealerHandoverMonitoringPage: React.FC = () => {
   const navigate = useNavigate();
@@ -66,12 +66,17 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [handovers, setHandovers] = useState<ShiftHandoverResponse[]>([]);
   const [nozzles, setNozzles] = useState<DispensingPointResponse[]>([]);
+  const [readings, setReadings] = useState<MeterReadingResponse[]>([]);
+  const [payments, setPayments] = useState<ShiftPaymentCollection[]>([]);
+  const [handoverMeta, setHandoverMeta] = useState<Record<string, HandoverExtendedRecord>>({});
 
+  // Required filters: date, shift, outgoing staff, incoming staff, status (+ nozzle & overnight)
   const [dateFilter, setDateFilter] = useState<dayjs.Dayjs | null>(null);
-  const [statusFilter, setStatusFilter] = useState<BackendHandoverStatus | 'ALL'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<ShiftOperationalStatus | 'ALL'>('ALL');
   const [nozzleFilter, setNozzleFilter] = useState<string>('ALL');
   const [shiftFilter, setShiftFilter] = useState<string>('ALL');
-  const [staffFilter, setStaffFilter] = useState<string>('');
+  const [outgoingStaffFilter, setOutgoingStaffFilter] = useState<string>('');
+  const [incomingStaffFilter, setIncomingStaffFilter] = useState<string>('');
   const [overnightOnly, setOvernightOnly] = useState<boolean>(false);
 
   const [detailItem, setDetailItem] = useState<ShiftHandoverResponse | null>(null);
@@ -83,29 +88,54 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
     if (!selectedStationId) return;
     setLoading(true);
     try {
-      const [handoverList, nozzleList] = await Promise.all([
+      const [handoverList, nozzleList, readList] = await Promise.all([
         retailerService.getStationHandovers(selectedStationId, {
-          status: statusFilter === 'ALL' ? undefined : statusFilter,
           date: dateFilter ? dateFilter.format('YYYY-MM-DD') : undefined,
           dispensingPointId: nozzleFilter === 'ALL' ? undefined : nozzleFilter,
           overnightOnly: overnightOnly ? true : undefined,
         }),
         retailerService.getDispensingPoints(selectedStationId),
+        retailerService.getStationReadings(selectedStationId),
       ]);
       setHandovers(handoverList);
       setNozzles(nozzleList);
+      setReadings(readList);
+      setPayments(shiftOperationsService.getPaymentCollections(selectedStationId));
+      setHandoverMeta(shiftOperationsService.getHandoverDetailsMap(selectedStationId));
     } catch (err) {
       showToast.error(getApiErrorMessage(err, 'Failed to fetch station handovers'));
     } finally {
       setLoading(false);
     }
-  }, [selectedStationId, statusFilter, dateFilter, nozzleFilter, overnightOnly]);
+  }, [selectedStationId, dateFilter, nozzleFilter, overnightOnly]);
 
   useEffect(() => {
     if (selectedStationId) {
       void Promise.resolve().then(() => loadData());
     }
   }, [selectedStationId, loadData]);
+
+  const readingById = useMemo(() => {
+    const map = new Map<string, MeterReadingResponse>();
+    readings.forEach((r) => map.set(r.id, r));
+    return map;
+  }, [readings]);
+
+  const readingByAssignmentNozzle = useMemo(() => {
+    const map = new Map<string, MeterReadingResponse>();
+    readings.forEach((r) => {
+      if (r.shiftAssignmentId && r.dispensingPointId) {
+        map.set(`${r.shiftAssignmentId}::${r.dispensingPointId}`, r);
+      }
+    });
+    return map;
+  }, [readings]);
+
+  const paymentByShift = useMemo(() => {
+    const map = new Map<string, ShiftPaymentCollection>();
+    payments.forEach((p) => map.set(p.shiftAssignmentId, p));
+    return map;
+  }, [payments]);
 
   const uniqueShifts = useMemo(() => {
     const names = new Set<string>();
@@ -118,30 +148,65 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
 
   const filteredHandovers = useMemo(() => {
     return handovers.filter((h) => {
+      const opStatus = mapHandoverOperationalStatus(h.status);
+      if (statusFilter !== 'ALL' && opStatus !== statusFilter) return false;
       if (shiftFilter !== 'ALL' && h.outgoingShiftName !== shiftFilter && h.incomingShiftName !== shiftFilter) {
         return false;
       }
-      if (staffFilter.trim()) {
-        const q = staffFilter.trim().toLowerCase();
-        const matchStaff =
-          h.outgoingStaffName.toLowerCase().includes(q) ||
-          h.incomingStaffName.toLowerCase().includes(q) ||
-          h.outgoingEmployeeCode.toLowerCase().includes(q) ||
-          h.incomingEmployeeCode.toLowerCase().includes(q);
-        if (!matchStaff) return false;
+      if (outgoingStaffFilter.trim()) {
+        const q = outgoingStaffFilter.trim().toLowerCase();
+        if (!h.outgoingStaffName.toLowerCase().includes(q) && !h.outgoingEmployeeCode.toLowerCase().includes(q)) {
+          return false;
+        }
+      }
+      if (incomingStaffFilter.trim()) {
+        const q = incomingStaffFilter.trim().toLowerCase();
+        if (!h.incomingStaffName.toLowerCase().includes(q) && !h.incomingEmployeeCode.toLowerCase().includes(q)) {
+          return false;
+        }
       }
       return true;
     });
-  }, [handovers, shiftFilter, staffFilter]);
+  }, [handovers, statusFilter, shiftFilter, outgoingStaffFilter, incomingStaffFilter]);
 
   const stats = useMemo(() => {
     return {
       pending: filteredHandovers.filter((h) => h.status === 'PENDING').length,
-      completed: filteredHandovers.filter((h) => h.status === 'COMPLETED').length,
+      completed: filteredHandovers.filter((h) => h.status === 'COMPLETED' || h.status === 'RESOLVED').length,
       discrepancy: filteredHandovers.filter((h) => h.status === 'DISCREPANCY').length,
-      resolved: filteredHandovers.filter((h) => h.status === 'RESOLVED').length,
     };
   }, [filteredHandovers]);
+
+  const getHandoverFinancials = useCallback(
+    (h: ShiftHandoverResponse) => {
+      const read =
+        (h.outgoingReadingId ? readingById.get(h.outgoingReadingId) : undefined) ||
+        readingByAssignmentNozzle.get(`${h.outgoingShiftAssignmentId}::${h.dispensingPointId}`);
+      const pay = paymentByShift.get(h.outgoingShiftAssignmentId);
+      const meta = handoverMeta[h.id];
+
+      const opening = meta?.outgoingOpeningTotalLiters ?? read?.openingTotalizerLiters;
+      const closing = meta?.outgoingClosingTotalLiters ?? h.outgoingClosingLiters ?? read?.closingTotalizerLiters;
+      const fuelSold =
+        meta?.totalFuelSoldLiters ??
+        read?.consumedLiters ??
+        (opening != null && closing != null ? calculateFuelSold(opening, closing) : undefined);
+
+      return {
+        opening,
+        closing,
+        fuelSold,
+        cash: meta?.cashAmount ?? pay?.cashAmount,
+        upi: meta?.upiAmount ?? pay?.upiAmount,
+        card: meta?.cardAmount ?? pay?.cardAmount,
+        totalCollected: meta?.totalCollected ?? pay?.totalCollected,
+        paymentDifference: meta?.paymentDiscrepancy ?? pay?.paymentDifference,
+        remarks: meta?.outgoingRemarks ?? pay?.remarks ?? h.notes,
+        incomingRemarks: meta?.incomingRemarks,
+      };
+    },
+    [readingById, readingByAssignmentNozzle, paymentByShift, handoverMeta]
+  );
 
   const handleResolveDiscrepancy = async () => {
     if (!resolveTarget) return;
@@ -177,11 +242,11 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
         <div>
           <Title level={3} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
-            <HugeIcon icon={ArrowLeftRightIcon} size={24} color="var(--primary-color)" />
-            Shift Handover Monitoring
+            <ArrowLeftRight size={22} color="var(--primary-color)" />
+            Shift Handover History &amp; Monitoring
           </Title>
           <Text type="secondary">
-            Audit outgoing/incoming OCR readings, captured meter photos, and resolve nozzle handover discrepancies
+            Audit outgoing/incoming meter readings, fuel sold, payment collection breakdowns, and resolve handover discrepancies.
           </Text>
         </div>
 
@@ -195,72 +260,84 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
               label: s.stationCode ? `${s.name} (${s.stationCode})` : s.name,
             }))}
           />
-          <Button icon={<HugeIcon icon={RefreshIcon} size={16} />} onClick={() => void loadData()} loading={loading}>
+          <Button icon={<RefreshCw size={15} />} onClick={() => void loadData()} loading={loading}>
             Refresh
           </Button>
           {canReview && (
             <Button
               type="primary"
-              icon={<HugeIcon icon={Shield01Icon} size={16} />}
+              icon={<Shield size={15} />}
               onClick={() => navigate(currentUser?.role === 'STAFF' ? '/staff/approvals' : '/dealer/approvals')}
             >
-              Open Reading Approvals
+              Reading Approvals
             </Button>
           )}
         </Space>
       </div>
 
       <Row gutter={[16, 16]}>
-        <Col xs={12} sm={6}>
+        <Col xs={8}>
           <Card size="small">
-            <Statistic title="Pending" value={stats.pending} prefix={<HugeIcon icon={Clock01Icon} size={18} color="#2563eb" />} />
+            <Statistic title="Handover Pending" value={stats.pending} prefix={<Clock size={17} color="#d97706" />} />
           </Card>
         </Col>
-        <Col xs={12} sm={6}>
+        <Col xs={8}>
           <Card size="small">
             <Statistic
               title="Completed"
               value={stats.completed}
               valueStyle={{ color: '#16a34a' }}
-              prefix={<HugeIcon icon={CheckmarkCircle02Icon} size={18} color="#16a34a" />}
+              prefix={<CheckCircle2 size={17} color="#16a34a" />}
             />
           </Card>
         </Col>
-        <Col xs={12} sm={6}>
+        <Col xs={8}>
           <Card size="small">
             <Statistic
-              title="Discrepancies"
+              title="Discrepancy Reported"
               value={stats.discrepancy}
               valueStyle={{ color: '#dc2626' }}
-              prefix={<HugeIcon icon={Alert02Icon} size={18} color="#dc2626" />}
+              prefix={<AlertTriangle size={17} color="#dc2626" />}
             />
-          </Card>
-        </Col>
-        <Col xs={12} sm={6}>
-          <Card size="small">
-            <Statistic title="Resolved" value={stats.resolved} valueStyle={{ color: '#7c3aed' }} />
           </Card>
         </Col>
       </Row>
 
       <Card size="small">
         <Space wrap size="middle">
-          <DatePicker
-            placeholder="Filter Date"
-            value={dateFilter}
-            onChange={setDateFilter}
+          <DatePicker placeholder="Filter Date" value={dateFilter} onChange={setDateFilter} allowClear />
+          <Select
+            style={{ width: 165 }}
+            value={shiftFilter}
+            onChange={setShiftFilter}
+            options={[
+              { value: 'ALL', label: 'All Shifts' },
+              ...uniqueShifts.map((name) => ({ value: name, label: name })),
+            ]}
+          />
+          <Input
             allowClear
+            placeholder="Outgoing staff..."
+            value={outgoingStaffFilter}
+            onChange={(e) => setOutgoingStaffFilter(e.target.value)}
+            style={{ width: 170 }}
+          />
+          <Input
+            allowClear
+            placeholder="Incoming staff..."
+            value={incomingStaffFilter}
+            onChange={(e) => setIncomingStaffFilter(e.target.value)}
+            style={{ width: 170 }}
           />
           <Select
-            style={{ width: 160 }}
+            style={{ width: 185 }}
             value={statusFilter}
             onChange={setStatusFilter}
             options={[
               { value: 'ALL', label: 'All Statuses' },
-              { value: 'PENDING', label: 'PENDING' },
-              { value: 'COMPLETED', label: 'COMPLETED' },
-              { value: 'DISCREPANCY', label: 'DISCREPANCY' },
-              { value: 'RESOLVED', label: 'RESOLVED' },
+              { value: 'Handover Pending', label: 'Handover Pending' },
+              { value: 'Completed', label: 'Completed' },
+              { value: 'Discrepancy Reported', label: 'Discrepancy Reported' },
             ]}
           />
           <Select
@@ -271,22 +348,6 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
               { value: 'ALL', label: 'All Nozzles' },
               ...nozzles.map((n) => ({ value: n.id, label: `${n.pointCode} — ${n.name}` })),
             ]}
-          />
-          <Select
-            style={{ width: 170 }}
-            value={shiftFilter}
-            onChange={setShiftFilter}
-            options={[
-              { value: 'ALL', label: 'All Shifts' },
-              ...uniqueShifts.map((name) => ({ value: name, label: name })),
-            ]}
-          />
-          <Input
-            allowClear
-            placeholder="Filter staff name or code..."
-            value={staffFilter}
-            onChange={(e) => setStaffFilter(e.target.value)}
-            style={{ width: 200 }}
           />
           <Space size={6}>
             <Switch checked={overnightOnly} onChange={setOvernightOnly} size="small" />
@@ -306,7 +367,7 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
           <Table
             rowKey="id"
             dataSource={filteredHandovers}
-            scroll={{ x: 1180 }}
+            scroll={{ x: 1220 }}
             pagination={{ pageSize: 10 }}
             columns={[
               {
@@ -318,7 +379,7 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
                       <Tag color="blue">{h.dispensingPointCode}</Tag>
                       <Tag>{mapFuelTypeLabel(h.fuelType)}</Tag>
                       {h.overnightHandover && (
-                        <Tag color="purple" icon={<HugeIcon icon={Moon02Icon} size={12} />}>
+                        <Tag color="purple" icon={<Moon size={11} style={{ marginRight: 3, verticalAlign: 'middle' }} />}>
                           Overnight
                         </Tag>
                       )}
@@ -331,45 +392,68 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
                 ),
               },
               {
-                title: 'Outgoing Staff & Closing OCR',
+                title: 'Outgoing Staff & Closing',
                 key: 'outgoing',
-                render: (_, h) => (
-                  <Space align="start">
-                    <AuthenticatedImage src={h.outgoingImageUrl} width={52} height={42} />
-                    <div>
-                      <div style={{ fontWeight: 600 }}>{h.outgoingStaffName}</div>
-                      <Text strong>
-                        {h.outgoingClosingLiters != null ? `${h.outgoingClosingLiters.toLocaleString()} L` : 'Pending'}
-                      </Text>
-                      <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                        {h.outgoingConfirmed ? 'Confirmed' : 'Unconfirmed'}
-                        {h.outgoingSubmittedAt ? ` • ${dayjs(h.outgoingSubmittedAt).format('HH:mm')}` : ''}
+                render: (_, h) => {
+                  const fin = getHandoverFinancials(h);
+                  return (
+                    <Space align="start">
+                      <AuthenticatedImage src={h.outgoingImageUrl} width={48} height={38} />
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{h.outgoingStaffName}</div>
+                        <Text style={{ fontSize: 12 }}>
+                          Open: {fin.opening != null ? `${fin.opening.toLocaleString()} L` : '—'} • Close:{' '}
+                          <strong>{h.outgoingClosingLiters != null ? `${h.outgoingClosingLiters.toLocaleString()} L` : 'Pending'}</strong>
+                        </Text>
+                        {fin.fuelSold != null && (
+                          <div style={{ fontSize: 11, color: '#16a34a' }}>Sold: {fin.fuelSold.toLocaleString()} L</div>
+                        )}
                       </div>
-                    </div>
-                  </Space>
-                ),
+                    </Space>
+                  );
+                },
               },
               {
-                title: 'Incoming Staff & Opening OCR',
+                title: 'Incoming Staff & Verification',
                 key: 'incoming',
                 render: (_, h) => (
                   <Space align="start">
-                    <AuthenticatedImage src={h.incomingImageUrl} width={52} height={42} />
+                    <AuthenticatedImage src={h.incomingImageUrl} width={48} height={38} />
                     <div>
                       <div style={{ fontWeight: 600 }}>{h.incomingStaffName}</div>
                       <Text strong>
                         {h.incomingOpeningLiters != null ? `${h.incomingOpeningLiters.toLocaleString()} L` : 'Pending'}
                       </Text>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                        {h.incomingConfirmed ? 'Confirmed' : 'Unconfirmed'}
-                        {h.incomingSubmittedAt ? ` • ${dayjs(h.incomingSubmittedAt).format('HH:mm')}` : ''}
+                        {h.incomingConfirmed ? 'Verified & Accepted' : 'Unconfirmed'}
                       </div>
                     </div>
                   </Space>
                 ),
               },
               {
-                title: 'Difference (L)',
+                title: 'Payment Collection',
+                key: 'payment',
+                render: (_, h) => {
+                  const fin = getHandoverFinancials(h);
+                  if (fin.totalCollected == null) return <Text type="secondary">—</Text>;
+                  return (
+                    <div style={{ fontSize: 12 }}>
+                      <Text strong>{formatCurrencyInr(fin.totalCollected)}</Text>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        C:{fin.cash || 0} / U:{fin.upi || 0} / Cd:{fin.card || 0}
+                      </div>
+                      {fin.paymentDifference != null && (
+                        <Tag color={Math.abs(fin.paymentDifference) < 0.01 ? 'green' : 'red'} style={{ marginTop: 2 }}>
+                          Diff: {fin.paymentDifference > 0 ? '+' : ''}{formatCurrencyInr(fin.paymentDifference)}
+                        </Tag>
+                      )}
+                    </div>
+                  );
+                },
+              },
+              {
+                title: 'Meter Diff (L)',
                 key: 'diff',
                 render: (_, h) => {
                   if (h.discrepancyLiters == null) return <Text type="secondary">—</Text>;
@@ -385,12 +469,12 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
                 title: 'Status',
                 key: 'status',
                 render: (_, h) => {
-                  const cfg = STATUS_TAG_MAP[h.status] || { color: 'default', label: h.status };
+                  const opStatus = mapHandoverOperationalStatus(h.status);
                   return (
                     <div>
-                      <Tag color={cfg.color}>{cfg.label}</Tag>
+                      <Tag color={getOperationalStatusTagColor(opStatus)}>{opStatus}</Tag>
                       {h.discrepancyReason && (
-                        <div style={{ fontSize: 11, color: '#dc2626', maxWidth: 200 }}>{h.discrepancyReason}</div>
+                        <div style={{ fontSize: 11, color: '#dc2626', maxWidth: 190 }}>{h.discrepancyReason}</div>
                       )}
                     </div>
                   );
@@ -401,7 +485,7 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
                 key: 'actions',
                 render: (_, h) => (
                   <Space size="small" wrap>
-                    <Button size="small" icon={<HugeIcon icon={ViewIcon} size={14} />} onClick={() => setDetailItem(h)}>
+                    <Button size="small" icon={<Eye size={13} />} onClick={() => setDetailItem(h)}>
                       Inspect
                     </Button>
                     {canReview && h.status === 'DISCREPANCY' && (
@@ -430,82 +514,91 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
         open={Boolean(detailItem)}
         onClose={() => setDetailItem(null)}
         title={`Shift Handover — ${detailItem?.dispensingPointCode || ''}`}
-        width={620}
+        width={640}
       >
-        {detailItem && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {detailItem.status === 'DISCREPANCY' && (
-              <Alert
-                type="error"
-                showIcon
-                message={`Meter Reading Mismatch: ${detailItem.discrepancyLiters} L`}
-                description={detailItem.discrepancyReason}
-              />
-            )}
-            <Descriptions bordered column={1} size="small">
-              <Descriptions.Item label="Station">{detailItem.stationName}</Descriptions.Item>
-              <Descriptions.Item label="Nozzle">
-                {detailItem.dispensingPointCode} — {detailItem.dispensingPointName} ({mapFuelTypeLabel(detailItem.fuelType)})
-              </Descriptions.Item>
-              <Descriptions.Item label="Outgoing Shift">
-                {detailItem.outgoingShiftName} ({detailItem.outgoingBusinessDate}) • {detailItem.outgoingStaffName}
-              </Descriptions.Item>
-              <Descriptions.Item label="Incoming Shift">
-                {detailItem.incomingShiftName} ({detailItem.incomingBusinessDate}) • {detailItem.incomingStaffName}
-              </Descriptions.Item>
-              <Descriptions.Item label="Status">
-                <Tag color={STATUS_TAG_MAP[detailItem.status]?.color}>{detailItem.status}</Tag>
-              </Descriptions.Item>
-              {detailItem.resolvedByName && (
-                <Descriptions.Item label="Resolved By">
-                  {detailItem.resolvedByName} ({dayjs(detailItem.resolvedAt).format('DD MMM YYYY HH:mm')})
-                  {detailItem.resolutionNotes ? ` — ${detailItem.resolutionNotes}` : ''}
-                </Descriptions.Item>
+        {detailItem && (() => {
+          const fin = getHandoverFinancials(detailItem);
+          const opStatus = mapHandoverOperationalStatus(detailItem.status);
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {opStatus === 'Discrepancy Reported' && (
+                <Alert
+                  type="error"
+                  showIcon
+                  message={`Meter Reading Mismatch: ${detailItem.discrepancyLiters ?? 0} L`}
+                  description={detailItem.discrepancyReason || fin.incomingRemarks}
+                />
               )}
-            </Descriptions>
+              <Descriptions bordered column={1} size="small">
+                <Descriptions.Item label="Station">{detailItem.stationName}</Descriptions.Item>
+                <Descriptions.Item label="Nozzle">
+                  {detailItem.dispensingPointCode} — {detailItem.dispensingPointName} ({mapFuelTypeLabel(detailItem.fuelType)})
+                </Descriptions.Item>
+                <Descriptions.Item label="Outgoing Shift">
+                  {detailItem.outgoingShiftName} ({detailItem.outgoingBusinessDate}) • {detailItem.outgoingStaffName}
+                </Descriptions.Item>
+                <Descriptions.Item label="Incoming Shift">
+                  {detailItem.incomingShiftName} ({detailItem.incomingBusinessDate}) • {detailItem.incomingStaffName}
+                </Descriptions.Item>
+                <Descriptions.Item label="Opening / Closing / Sold">
+                  {fin.opening ?? '—'} L / {fin.closing ?? '—'} L /{' '}
+                  <Text strong style={{ color: '#16a34a' }}>{fin.fuelSold ?? '—'} L</Text>
+                </Descriptions.Item>
+                <Descriptions.Item label="Payment Breakdown">
+                  {fin.totalCollected != null
+                    ? `Cash: ${formatCurrencyInr(fin.cash || 0)} • UPI: ${formatCurrencyInr(fin.upi || 0)} • Card: ${formatCurrencyInr(fin.card || 0)} • Total: ${formatCurrencyInr(fin.totalCollected)}`
+                    : 'Not submitted'}
+                </Descriptions.Item>
+                {fin.paymentDifference != null && (
+                  <Descriptions.Item label="Payment Discrepancy">
+                    <Tag color={Math.abs(fin.paymentDifference) < 0.01 ? 'green' : 'red'}>
+                      {fin.paymentDifference > 0 ? `+${formatCurrencyInr(fin.paymentDifference)}` : formatCurrencyInr(fin.paymentDifference)}
+                    </Tag>
+                  </Descriptions.Item>
+                )}
+                {fin.remarks && <Descriptions.Item label="Handover Remarks">{fin.remarks}</Descriptions.Item>}
+                <Descriptions.Item label="Status">
+                  <Tag color={getOperationalStatusTagColor(opStatus)}>{opStatus}</Tag>
+                </Descriptions.Item>
+                {detailItem.resolvedByName && (
+                  <Descriptions.Item label="Resolved By">
+                    {detailItem.resolvedByName} ({dayjs(detailItem.resolvedAt).format('DD MMM YYYY HH:mm')})
+                    {detailItem.resolutionNotes ? ` — ${detailItem.resolutionNotes}` : ''}
+                  </Descriptions.Item>
+                )}
+              </Descriptions>
 
-            <Row gutter={16}>
-              <Col span={12}>
-                <Card size="small" title="Outgoing Closing Reading">
-                  <Space direction="vertical" style={{ width: '100%' }}>
-                    <AuthenticatedImage src={detailItem.outgoingImageUrl} width="100%" height={180} />
-                    <Text strong>
-                      Submitted: {detailItem.outgoingClosingLiters != null ? `${detailItem.outgoingClosingLiters} L` : 'Pending'}
-                    </Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      OCR Value: {detailItem.outgoingOcrValue ?? '—'} L
-                    </Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      Confirmed:{' '}
-                      {detailItem.outgoingConfirmedAt
-                        ? dayjs(detailItem.outgoingConfirmedAt).format('DD MMM HH:mm:ss')
-                        : 'No'}
-                    </Text>
-                  </Space>
-                </Card>
-              </Col>
-              <Col span={12}>
-                <Card size="small" title="Incoming Opening Reading">
-                  <Space direction="vertical" style={{ width: '100%' }}>
-                    <AuthenticatedImage src={detailItem.incomingImageUrl} width="100%" height={180} />
-                    <Text strong>
-                      Submitted: {detailItem.incomingOpeningLiters != null ? `${detailItem.incomingOpeningLiters} L` : 'Pending'}
-                    </Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      OCR Value: {detailItem.incomingOcrValue ?? '—'} L
-                    </Text>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      Confirmed:{' '}
-                      {detailItem.incomingConfirmedAt
-                        ? dayjs(detailItem.incomingConfirmedAt).format('DD MMM HH:mm:ss')
-                        : 'No'}
-                    </Text>
-                  </Space>
-                </Card>
-              </Col>
-            </Row>
-          </div>
-        )}
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Card size="small" title="Outgoing Closing Reading">
+                    <Space direction="vertical" style={{ width: '100%' }}>
+                      <AuthenticatedImage src={detailItem.outgoingImageUrl} width="100%" height={180} />
+                      <Text strong>
+                        Submitted: {detailItem.outgoingClosingLiters != null ? `${detailItem.outgoingClosingLiters} L` : 'Pending'}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        OCR Value: {detailItem.outgoingOcrValue ?? '—'} L
+                      </Text>
+                    </Space>
+                  </Card>
+                </Col>
+                <Col span={12}>
+                  <Card size="small" title="Incoming Verification Reading">
+                    <Space direction="vertical" style={{ width: '100%' }}>
+                      <AuthenticatedImage src={detailItem.incomingImageUrl} width="100%" height={180} />
+                      <Text strong>
+                        Submitted: {detailItem.incomingOpeningLiters != null ? `${detailItem.incomingOpeningLiters} L` : 'Pending'}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        OCR Value: {detailItem.incomingOcrValue ?? '—'} L
+                      </Text>
+                    </Space>
+                  </Card>
+                </Col>
+              </Row>
+            </div>
+          );
+        })()}
       </Drawer>
 
       {/* Resolve Discrepancy Modal */}
@@ -522,7 +615,7 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
           showIcon
           style={{ marginBottom: 12 }}
           message="Correction Verification Required"
-          description="Both outgoing closing and incoming opening readings must match (via an approved and applied Reading Correction) before the backend marks this discrepancy resolved."
+          description="Both outgoing closing and incoming opening readings must match before marking this discrepancy resolved."
         />
         <Input.TextArea
           rows={3}
@@ -534,4 +627,3 @@ export const DealerHandoverMonitoringPage: React.FC = () => {
     </div>
   );
 };
-

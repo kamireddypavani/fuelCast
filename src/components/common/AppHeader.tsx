@@ -1,5 +1,6 @@
 import React from 'react';
 import { Avatar, Dropdown, Space, Badge } from 'antd';
+import { Menu as MenuIcon } from 'lucide-react';
 import { BellIcon, Logout01Icon, User02Icon } from './hugeIcons';
 import { useNavigate } from 'react-router-dom';
 import { useAppSelector, useAppDispatch } from '../../redux/hooks';
@@ -9,7 +10,12 @@ import ThemeToggle from '../ThemeToggle';
 import { HugeIcon } from './HugeIcon';
 import styles from './AppHeader.module.css';
 
-export const AppHeader: React.FC = () => {
+interface AppHeaderProps {
+  isMobile?: boolean;
+  onOpenMobileMenu?: () => void;
+}
+
+export const AppHeader: React.FC<AppHeaderProps> = ({ isMobile = false, onOpenMobileMenu }) => {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const currentUser = useAppSelector((state) => state.auth.user);
@@ -72,7 +78,17 @@ export const AppHeader: React.FC = () => {
   ];
 
   return (
-    <header className={styles.header}>
+    <header className={styles.header} style={{ justifyContent: isMobile ? 'space-between' : 'flex-end' }}>
+      {isMobile && (
+        <button
+          type="button"
+          className={styles.iconBtn}
+          aria-label="Open Navigation Menu"
+          onClick={onOpenMobileMenu}
+        >
+          <MenuIcon size={20} />
+        </button>
+      )}
       {/* Right-aligned Header Controls: Theme Toggle, Notifications, User Profile & Sign Out */}
       <div className={styles.rightSection}>
         {/* Dark / Light Mode Switcher */}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Layout, Menu, Tooltip, type MenuProps } from 'antd';
+import { Drawer, Layout, Menu, Tooltip, type MenuProps } from 'antd';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   AddCircleIcon,
@@ -40,6 +40,9 @@ const { Sider } = Layout;
 interface AppSidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
+  isMobile?: boolean;
+  mobileOpen?: boolean;
+  onMobileClose?: () => void;
 }
 
 interface SidebarNavItem {
@@ -60,9 +63,16 @@ const SHIFT_CHILD_ROUTES = new Set([
   '/dealer/handovers',
   '/dealer/approvals',
   '/dealer/daily-sales',
+  '/dealer/inventory',
 ]);
 
-export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleCollapse }) => {
+export const AppSidebar: React.FC<AppSidebarProps> = ({
+  collapsed,
+  onToggleCollapse,
+  isMobile = false,
+  mobileOpen = false,
+  onMobileClose,
+}) => {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useAppSelector((state) => state.auth.user);
@@ -108,6 +118,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleColla
         { key: '/dealer/handovers', icon: <HugeIcon icon={ArrowLeftRightIcon} />, label: 'Shift Handovers', moduleKey: 'SHIFTS_READINGS' },
         { key: '/dealer/approvals', icon: <HugeIcon icon={CheckmarkCircle02Icon} />, label: 'Reading Approvals', moduleKey: 'SHIFTS_READINGS', visible: allowApprovals },
         { key: '/dealer/daily-sales', icon: <HugeIcon icon={Analytics01Icon} />, label: 'Daily Sales', moduleKey: 'SHIFTS_READINGS' },
+        { key: '/dealer/inventory', icon: <HugeIcon icon={Fuel01Icon} />, label: 'Inventory & Reorder', moduleKey: 'SHIFTS_READINGS' },
       ],
     },
     { key: '/dealer/forecast', icon: <HugeIcon icon={SparklesIcon} />, label: 'AI Fuel Forecast', moduleKey: 'AI_FUEL_FORECAST' },
@@ -202,31 +213,26 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleColla
     }
   }, [collapsed, location.pathname]);
 
-  return (
-    <Sider
-      collapsible
-      collapsed={collapsed}
-      trigger={null}
-      width={256}
-      collapsedWidth={68}
-      className={styles.sider}
-    >
+  const sidebarBody = (forceExpanded: boolean) => (
+    <>
       {/* Brand Header with FuelCast Logo on Left and Collapse Toggle on Right */}
-      <div className={`${styles.logoContainer} ${collapsed ? styles.collapsedLogo : ''}`}>
-        {!collapsed ? (
+      <div className={`${styles.logoContainer} ${!forceExpanded && collapsed ? styles.collapsedLogo : ''}`}>
+        {forceExpanded || !collapsed ? (
           <>
             <div className={styles.logoWrapper}>
               <FuelCastLogo size="sm" iconOnly={false} showTagline={false} />
             </div>
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              className={styles.topCollapseBtn}
-              title="Collapse Sidebar"
-              aria-label="Collapse Sidebar"
-            >
-              <ChevronLeft size={16} />
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className={styles.topCollapseBtn}
+                title="Collapse Sidebar"
+                aria-label="Collapse Sidebar"
+              >
+                <ChevronLeft size={16} />
+              </button>
+            )}
           </>
         ) : (
           <Tooltip title="Expand Sidebar" placement="right">
@@ -243,7 +249,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleColla
       </div>
 
       {/* Role / Persona Banner */}
-      {!collapsed ? (
+      {forceExpanded || !collapsed ? (
         <div className={styles.personaContainer}>
           <div className={styles.personaCard}>
             <div className={`${styles.personaIcon} ${roleMeta.className}`}>
@@ -272,35 +278,46 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleColla
         <Menu
           mode="inline"
           selectedKeys={[location.pathname]}
-          openKeys={collapsed ? [] : openKeys}
+          openKeys={!forceExpanded && collapsed ? [] : openKeys}
           onOpenChange={(keys) => setOpenKeys(keys)}
           onClick={({ key }) => {
-            if (key.startsWith('/')) navigate(key);
+            if (key.startsWith('/')) {
+              navigate(key);
+              if (isMobile && onMobileClose) onMobileClose();
+            }
           }}
           items={menuItems}
           className={styles.menu}
         />
       </div>
+    </>
+  );
 
-      {/* Bottom Ambient Petrol Pump Widget - Commented out as requested */}
-      {/*
-      {!collapsed && (
-        <div className={styles.ambientWidget}>
-          <div className={styles.ambientBadge}>
-            <Sparkles size={12} className={styles.sparkleIcon} />
-            <span>AI Telemetry Active</span>
-          </div>
-          <div className={styles.ambientSlogan}>
-            &ldquo;Never run dry again. Refill on time. Two readings a day, zero stockouts.&rdquo;
-          </div>
-          <div className={styles.ambientPumpsGraphic}>
-            <div className={styles.miniPump} />
-            <div className={styles.miniPump} />
-            <div className={styles.miniPump} />
-          </div>
-        </div>
-      )}
-      */}
+  if (isMobile) {
+    return (
+      <Drawer
+        placement="left"
+        open={mobileOpen}
+        onClose={onMobileClose}
+        width={260}
+        styles={{ body: { padding: 0, background: 'var(--bg-secondary)', display: 'flex', flexDirection: 'column' } }}
+        closable={false}
+      >
+        {sidebarBody(true)}
+      </Drawer>
+    );
+  }
+
+  return (
+    <Sider
+      collapsible
+      collapsed={collapsed}
+      trigger={null}
+      width={256}
+      collapsedWidth={68}
+      className={styles.sider}
+    >
+      {sidebarBody(false)}
     </Sider>
   );
 };

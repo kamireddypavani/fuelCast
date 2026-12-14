@@ -1,24 +1,17 @@
 // src/components/common/OcrCameraCaptureModal.tsx
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Modal, Progress, Space, Tag, Typography, Upload } from 'antd';
-import {
-  Camera01Icon,
-  CheckmarkCircle02Icon,
-  RefreshIcon,
-  Upload01Icon,
-  Alert02Icon,
-  AiLockIcon,
-} from './hugeIcons';
+import { Alert, Button, Card, InputNumber, Modal, Progress, Space, Tag, Typography, Upload } from 'antd';
+import { AlertTriangle, Camera, CheckCircle2, RefreshCw, Upload as UploadIcon } from 'lucide-react';
 import { runMeterOcr } from '../../utils/ocr';
 import { staffService } from '../../services/staffService';
 import { getApiErrorMessage } from '../../services/apiClient';
 import { showToast } from '../../utils/toast';
-import { HugeIcon } from './HugeIcon';
 
 const { Text } = Typography;
 
 export interface OcrCaptureOutput {
   ocrDetectedValue: number;
+  verifiedValue: number;
   imageUrl: string;
   rawText: string;
   confidence: number;
@@ -30,6 +23,8 @@ interface OcrCameraCaptureModalProps {
   subtitle?: string;
   category?: string;
   submitLabel?: string;
+  prefillValue?: number;
+  minimumAllowedValue?: number;
   onCancel: () => void;
   onConfirm: (output: OcrCaptureOutput) => Promise<void> | void;
 }
@@ -39,7 +34,9 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
   title,
   subtitle,
   category = 'meter-reading',
-  submitLabel = 'Submit Verified OCR Reading',
+  submitLabel = 'Submit Verified Reading',
+  prefillValue,
+  minimumAllowedValue,
   onCancel,
   onConfirm,
 }) => {
@@ -53,7 +50,8 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [ocrRunning, setOcrRunning] = useState<boolean>(false);
   const [ocrProgress, setOcrProgress] = useState<number>(0);
-  const [ocrValue, setOcrValue] = useState<number | null>(null);
+  const [ocrDetectedValue, setOcrDetectedValue] = useState<number | null>(null);
+  const [editedValue, setEditedValue] = useState<number | null>(null);
   const [ocrRawText, setOcrRawText] = useState<string>('');
   const [ocrConfidence, setOcrConfidence] = useState<number>(0);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -70,7 +68,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
     stopCamera();
     setCameraError(null);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Live camera API is unavailable in this browser. Upload a captured photo instead.');
+      setCameraError('Live camera API is unavailable in this browser. Upload a meter photo instead.');
       return;
     }
     try {
@@ -93,7 +91,8 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
 
   const resetCaptureState = useCallback(() => {
     setCapturedBlob(null);
-    setOcrValue(null);
+    setOcrDetectedValue(null);
+    setEditedValue(prefillValue ?? null);
     setOcrRawText('');
     setOcrConfidence(0);
     setOcrProgress(0);
@@ -101,7 +100,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
-  }, []);
+  }, [prefillValue]);
 
   useEffect(() => {
     if (open) {
@@ -131,19 +130,23 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
 
     setOcrRunning(true);
     setOcrProgress(0);
-    setOcrValue(null);
+    setOcrDetectedValue(null);
     try {
       const result = await runMeterOcr(blob, setOcrProgress);
       setOcrRawText(result.rawText);
       setOcrConfidence(result.confidence);
       if (result.numericValue === null) {
-        showToast.warning('OCR could not detect a clear meter number. Please recapture closer to the totalizer.');
+        showToast.warning('OCR could not auto-detect a clear meter number. Review and enter the reading manually below.');
+        if (prefillValue !== undefined) {
+          setEditedValue(prefillValue);
+        }
       } else {
-        setOcrValue(result.numericValue);
+        setOcrDetectedValue(result.numericValue);
+        setEditedValue(result.numericValue);
         showToast.success(`OCR extracted reading: ${result.numericValue.toLocaleString()} L`);
       }
     } catch {
-      showToast.error('OCR processing failed. Please recapture the image.');
+      showToast.error('OCR processing failed. You can still enter the verified meter reading manually.');
     } finally {
       setOcrRunning(false);
     }
@@ -174,19 +177,25 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
     await startCamera();
   };
 
+  const isBelowMinimum =
+    minimumAllowedValue !== undefined &&
+    editedValue !== null &&
+    editedValue < minimumAllowedValue;
+
   const handleConfirmSubmit = async () => {
-    if (!capturedBlob || ocrValue === null) return;
+    if (!capturedBlob || editedValue === null || isBelowMinimum) return;
     setSubmitting(true);
     try {
       const uploaded = await staffService.uploadEvidenceFile(capturedBlob, `meter_${Date.now()}.jpg`, category);
       await onConfirm({
-        ocrDetectedValue: ocrValue,
+        ocrDetectedValue: ocrDetectedValue ?? editedValue,
+        verifiedValue: editedValue,
         imageUrl: uploaded.url,
         rawText: ocrRawText,
         confidence: ocrConfidence,
       });
     } catch (err) {
-      showToast.error(getApiErrorMessage(err, 'Failed to upload meter evidence or save reading'));
+      showToast.error(getApiErrorMessage(err, 'Failed to upload meter photo or save reading'));
     } finally {
       setSubmitting(false);
     }
@@ -198,7 +207,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
       onCancel={onCancel}
       title={
         <Space>
-          <HugeIcon icon={Camera01Icon} size={20} color="var(--primary-color)" />
+          <Camera size={19} color="var(--primary-color)" />
           <span>{title}</span>
         </Space>
       }
@@ -226,7 +235,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
                   borderRadius: 10,
                   overflow: 'hidden',
                   background: '#0f172a',
-                  minHeight: 280,
+                  minHeight: 260,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -236,7 +245,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
                   ref={videoRef}
                   playsInline
                   muted
-                  style={{ width: '100%', maxHeight: 340, objectFit: 'cover', display: 'block' }}
+                  style={{ width: '100%', maxHeight: 320, objectFit: 'cover', display: 'block' }}
                 />
                 {!cameraReady && (
                   <Text style={{ position: 'absolute', color: '#cbd5e1' }}>Initializing live camera...</Text>
@@ -248,11 +257,11 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
               <Space wrap>
                 <Button
                   type="primary"
-                  icon={<HugeIcon icon={Camera01Icon} size={16} />}
+                  icon={<Camera size={15} />}
                   disabled={!cameraReady}
                   onClick={handleCaptureFrame}
                 >
-                  Capture Totalizer Frame
+                  Capture Photo
                 </Button>
                 <Upload
                   accept="image/*"
@@ -262,7 +271,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
                     return false;
                   }}
                 >
-                  <Button icon={<HugeIcon icon={Upload01Icon} size={16} />}>Upload Meter Photo</Button>
+                  <Button icon={<UploadIcon size={15} />}>Upload Meter Image</Button>
                 </Upload>
               </Space>
               <Button onClick={onCancel}>Cancel</Button>
@@ -274,49 +283,84 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
               <img
                 src={previewUrl}
                 alt="Captured meter totalizer"
-                style={{ width: '100%', maxHeight: 300, objectFit: 'contain', borderRadius: 8, background: '#0f172a' }}
+                style={{ width: '100%', maxHeight: 280, objectFit: 'contain', borderRadius: 8, background: '#0f172a' }}
               />
 
               {ocrRunning && (
                 <div>
-                  <Text strong>Extracting totalizer digits via OCR...</Text>
+                  <Text strong>Extracting meter digits via OCR...</Text>
                   <Progress percent={ocrProgress} status="active" />
                 </div>
               )}
 
-              {!ocrRunning && ocrValue !== null && (
+              {!ocrRunning && ocrDetectedValue !== null && (
                 <Alert
                   type="success"
                   showIcon
-                  icon={<HugeIcon icon={CheckmarkCircle02Icon} size={18} color="#16a34a" />}
+                  icon={<CheckCircle2 size={17} color="#16a34a" />}
                   message={
-                    <Space>
-                      <span>OCR Extracted Reading (Read-Only):</span>
-                      <Tag color="green" style={{ fontSize: 15, fontWeight: 700, padding: '2px 10px' }}>
-                        {ocrValue.toLocaleString()} L
+                    <Space wrap>
+                      <span>OCR Detected:</span>
+                      <Tag color="green" style={{ fontSize: 14, fontWeight: 700 }}>
+                        {ocrDetectedValue.toLocaleString()} L
                       </Tag>
-                      <Tag icon={<HugeIcon icon={AiLockIcon} size={12} />} color="blue">
-                        Manual Edit Locked ({ocrConfidence}% conf.)
-                      </Tag>
+                      <Tag color="blue">{ocrConfidence}% confidence</Tag>
                     </Space>
                   }
-                  description={ocrRawText ? `OCR Raw Text: "${ocrRawText}"` : undefined}
+                  description={ocrRawText ? `Raw OCR text: "${ocrRawText}". Please review and correct below if needed.` : undefined}
                 />
               )}
 
-              {!ocrRunning && ocrValue === null && (
+              {!ocrRunning && ocrDetectedValue === null && (
                 <Alert
-                  type="error"
+                  type="warning"
                   showIcon
-                  icon={<HugeIcon icon={Alert02Icon} size={18} color="#dc2626" />}
-                  message="No valid numerical totalizer reading detected"
-                  description="Ensure the digital or mechanical totalizer digits are crisp and centered, then recapture."
+                  icon={<AlertTriangle size={17} color="#d97706" />}
+                  message="OCR could not read digits automatically"
+                  description="Enter or verify the meter reading manually below, or recapture a clearer image."
                 />
+              )}
+
+              {!ocrRunning && (
+                <div
+                  style={{
+                    padding: 12,
+                    borderRadius: 8,
+                    background: 'var(--panel-bg)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                >
+                  <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                    Review &amp; Confirm Meter Reading (Litres)
+                  </Text>
+                  <InputNumber
+                    min={0}
+                    precision={2}
+                    style={{ width: '100%' }}
+                    size="large"
+                    value={editedValue}
+                    onChange={(val) => setEditedValue(val)}
+                    placeholder="Enter verified meter reading in litres"
+                  />
+                  {ocrDetectedValue !== null && editedValue !== null && editedValue !== ocrDetectedValue && (
+                    <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                      Adjusted from OCR value {ocrDetectedValue.toLocaleString()} L to {editedValue.toLocaleString()} L.
+                    </Text>
+                  )}
+                  {isBelowMinimum && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      style={{ marginTop: 8 }}
+                      message={`Closing reading cannot be less than opening reading (${minimumAllowedValue?.toLocaleString()} L).`}
+                    />
+                  )}
+                </div>
               )}
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between' }}>
-                <Button icon={<HugeIcon icon={RefreshIcon} size={16} />} onClick={handleRecapture} disabled={ocrRunning || submitting}>
-                  Recapture Image
+                <Button icon={<RefreshCw size={15} />} onClick={handleRecapture} disabled={ocrRunning || submitting}>
+                  Retake / Upload Another
                 </Button>
                 <Space>
                   <Button onClick={onCancel} disabled={submitting}>
@@ -325,7 +369,7 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
                   <Button
                     type="primary"
                     loading={submitting}
-                    disabled={ocrRunning || ocrValue === null}
+                    disabled={ocrRunning || editedValue === null || isBelowMinimum}
                     onClick={handleConfirmSubmit}
                   >
                     {submitLabel}
@@ -341,4 +385,3 @@ export const OcrCameraCaptureModal: React.FC<OcrCameraCaptureModalProps> = ({
     </Modal>
   );
 };
-

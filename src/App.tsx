@@ -24,6 +24,7 @@ import { DealerShiftConfigurationPage } from './pages/dealer/DealerShiftConfigur
 import { DealerHandoverMonitoringPage } from './pages/dealer/DealerHandoverMonitoringPage';
 import { DealerReadingApprovalsPage } from './pages/dealer/DealerReadingApprovalsPage';
 import { DealerDailySalesPage } from './pages/dealer/DealerDailySalesPage';
+import { DealerInventoryPage } from './pages/dealer/DealerInventoryPage';
 
 // Staff Portal Module Pages
 import { StaffMeterReadingsPage } from './pages/staff/StaffMeterReadingsPage';
@@ -228,6 +229,14 @@ const router = createBrowserRouter([
         element: (
           <RoleRoute role="DEALER">
             <DealerDailySalesPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/inventory',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerInventoryPage />
           </RoleRoute>
         ),
       },

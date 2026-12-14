@@ -7,6 +7,9 @@ import {
   Col,
   DatePicker,
   Empty,
+  Form,
+  InputNumber,
+  Modal,
   Progress,
   Row,
   Select,
@@ -19,34 +22,48 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import {
-  Alert02Icon,
-  Analytics01Icon,
-  ArrowLeftRightIcon,
-  CheckmarkCircle02Icon,
-  Clock01Icon,
-  Fuel01Icon,
-  FuelStationIcon,
-  RefreshIcon,
-} from '../../components/common/hugeIcons';
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Database,
+  Fuel,
+  IndianRupee,
+  RefreshCw,
+} from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { retailerService } from '../../services/retailerService';
+import { shiftOperationsService } from '../../services/shiftOperationsService';
 import { getApiErrorMessage } from '../../services/apiClient';
 import { mapFuelTypeLabel } from '../../services/mappers';
 import { showToast } from '../../utils/toast';
-import { HugeIcon } from '../../components/common/HugeIcon';
 import { useAppSelector } from '../../redux/hooks';
 import { canApproveCorrections } from '../../utils/permissions';
+import {
+  calculateFuelSold,
+  formatCurrencyInr,
+  getOperationalStatusTagColor,
+  getTankStockStatus,
+  mapShiftOperationalStatus,
+} from '../../utils/shiftCalculations';
 import type {
+  BackendFuelType,
   DailySalesSummaryResponse,
   DispensingPointResponse,
-  FuelTankResponse,
   MeterReadingResponse,
+  ShiftAssignmentResponse,
+  ShiftConfigResponse,
   ShiftHandoverResponse,
+  StaffProfileResponse,
   StationResponse,
 } from '../../types/api';
+import type { FuelPriceConfig, ShiftPaymentCollection, TankConfigExtension } from '../../types/shift';
 
 const { Title, Text } = Typography;
 
 export const DealerDailySalesPage: React.FC = () => {
+  const navigate = useNavigate();
   const currentUser = useAppSelector((state) => state.auth.user);
   const canFinalize = canApproveCorrections(currentUser);
 
@@ -58,11 +75,26 @@ export const DealerDailySalesPage: React.FC = () => {
   const [selectedStationId, setSelectedStationId] = useState<string | undefined>();
   const [businessDate, setBusinessDate] = useState<dayjs.Dayjs>(dayjs());
 
+  // Filters: date, shift, fuel type, nozzle, staff
+  const [shiftFilter, setShiftFilter] = useState<string>('ALL');
+  const [fuelFilter, setFuelFilter] = useState<BackendFuelType | 'ALL'>('ALL');
+  const [nozzleFilter, setNozzleFilter] = useState<string>('ALL');
+  const [staffFilter, setStaffFilter] = useState<string>('ALL');
+
   const [dailySales, setDailySales] = useState<DailySalesSummaryResponse | null>(null);
   const [history, setHistory] = useState<DailySalesSummaryResponse[]>([]);
   const [readings, setReadings] = useState<MeterReadingResponse[]>([]);
+  const [assignments, setAssignments] = useState<ShiftAssignmentResponse[]>([]);
+  const [shiftConfigs, setShiftConfigs] = useState<ShiftConfigResponse[]>([]);
   const [handovers, setHandovers] = useState<ShiftHandoverResponse[]>([]);
   const [nozzles, setNozzles] = useState<DispensingPointResponse[]>([]);
+  const [staffList, setStaffList] = useState<StaffProfileResponse[]>([]);
+  const [payments, setPayments] = useState<ShiftPaymentCollection[]>([]);
+  const [fuelPrices, setFuelPrices] = useState<FuelPriceConfig[]>([]);
+  const [tankConfigs, setTankConfigs] = useState<TankConfigExtension[]>([]);
+
+  const [priceModalOpen, setPriceModalOpen] = useState(false);
+  const [priceForm] = Form.useForm();
 
   const loadStations = useCallback(async () => {
     setLoading(true);
@@ -82,20 +114,32 @@ export const DealerDailySalesPage: React.FC = () => {
     setRefreshing(true);
     try {
       const dateStr = businessDate.format('YYYY-MM-DD');
-      const [sales, hist, readList, handoverList, nozzleList, updatedStations] = await Promise.all([
-        retailerService.getDailySales(selectedStationId, dateStr),
-        retailerService.getDailySalesHistory(selectedStationId),
-        retailerService.getStationReadings(selectedStationId),
-        retailerService.getStationHandovers(selectedStationId, { date: dateStr }),
-        retailerService.getDispensingPoints(selectedStationId),
-        retailerService.getStations(),
-      ]);
+      const [sales, hist, readList, assignList, cfgList, handoverList, nozzleList, stfList, updatedStations] =
+        await Promise.all([
+          retailerService.getDailySales(selectedStationId, dateStr),
+          retailerService.getDailySalesHistory(selectedStationId),
+          retailerService.getStationReadings(selectedStationId),
+          retailerService.getShiftAssignments(selectedStationId, dateStr),
+          retailerService.getShiftConfigs(selectedStationId),
+          retailerService.getStationHandovers(selectedStationId, { date: dateStr }),
+          retailerService.getDispensingPoints(selectedStationId),
+          retailerService.getStaffList({ stationId: selectedStationId }),
+          retailerService.getStations(),
+        ]);
+
       setDailySales(sales);
       setHistory(hist);
       setReadings(readList);
+      setAssignments(assignList.filter((a) => a.status !== 'CANCELLED'));
+      setShiftConfigs(shiftOperationsService.mergeShiftConfigs(cfgList));
       setHandovers(handoverList);
       setNozzles(nozzleList);
+      setStaffList(stfList);
       setStations(updatedStations);
+      setPayments(shiftOperationsService.getPaymentCollections(selectedStationId, dateStr));
+      setFuelPrices(shiftOperationsService.getFuelPrices(selectedStationId));
+      const st = updatedStations.find((s) => s.id === selectedStationId) || updatedStations[0];
+      setTankConfigs(shiftOperationsService.getStationTankConfigs(selectedStationId, st?.tanks || []));
     } catch (err) {
       showToast.error(getApiErrorMessage(err, 'Failed to fetch daily sales summary'));
     } finally {
@@ -113,48 +157,243 @@ export const DealerDailySalesPage: React.FC = () => {
     }
   }, [selectedStationId, loadDailyData]);
 
-  const currentStation = useMemo(
-    () => stations.find((s) => s.id === selectedStationId) || stations[0],
-    [stations, selectedStationId]
-  );
+  const fuelPriceMap = useMemo(() => {
+    const map: Record<BackendFuelType, number> = {
+      PETROL: 104.2,
+      POWER_PETROL: 111.5,
+      DIESEL: 92.4,
+      DEF: 58.0,
+    };
+    fuelPrices.forEach((p) => {
+      map[p.fuelType] = p.pricePerLiter;
+    });
+    return map;
+  }, [fuelPrices]);
 
-  const tanks: FuelTankResponse[] = useMemo(() => currentStation?.tanks || [], [currentStation]);
-
-  // Tank-wise breakdown mapped using backend nozzleWiseSales items and tank associations from dispensing points
-  const tankWiseConsumption = useMemo(() => {
-    const nozzleToTank = new Map<string, { tankId: string; tankName: string }>();
-    nozzles.forEach((n) => {
-      if (n.tankId) nozzleToTank.set(n.id, { tankId: n.tankId, tankName: n.tankName || n.tankId });
-    });
-    const totals = new Map<string, { tankName: string; fuelType: string; litersSold: number }>();
-    tanks.forEach((t) => {
-      totals.set(t.id, { tankName: t.tankName, fuelType: t.fuelType, litersSold: 0 });
-    });
-    (dailySales?.nozzleWiseSales || []).forEach((item) => {
-      const linked = nozzleToTank.get(item.dispensingPointId);
-      if (linked && totals.has(linked.tankId)) {
-        const entry = totals.get(linked.tankId)!;
-        entry.litersSold += Number(item.litersSold || 0);
-      }
-    });
-    return Array.from(totals.entries()).map(([tankId, data]) => ({ tankId, ...data }));
-  }, [dailySales, nozzles, tanks]);
+  const assignmentById = useMemo(() => {
+    const map = new Map<string, ShiftAssignmentResponse>();
+    assignments.forEach((a) => map.set(a.id, a));
+    return map;
+  }, [assignments]);
 
   const dateReadings = useMemo(() => {
     const dateStr = businessDate.format('YYYY-MM-DD');
+    const assignmentIds = new Set(assignments.map((a) => a.id));
     return readings.filter((r) => {
+      if (r.shiftAssignmentId && assignmentIds.has(r.shiftAssignmentId)) return true;
       const capDate = r.openingCapturedAt ? dayjs(r.openingCapturedAt).format('YYYY-MM-DD') : '';
       return capDate === dateStr;
     });
-  }, [readings, businessDate]);
+  }, [readings, assignments, businessDate]);
 
-  const handoverSummary = useMemo(() => {
+  const filteredReadings = useMemo(() => {
+    return dateReadings.filter((r) => {
+      const assign = r.shiftAssignmentId ? assignmentById.get(r.shiftAssignmentId) : undefined;
+      if (shiftFilter !== 'ALL' && assign?.shiftConfigId !== shiftFilter) return false;
+      if (fuelFilter !== 'ALL' && r.fuelType !== fuelFilter) return false;
+      if (nozzleFilter !== 'ALL' && r.dispensingPointId !== nozzleFilter) return false;
+      if (staffFilter !== 'ALL' && assign?.staffProfileId !== staffFilter) return false;
+      return true;
+    });
+  }, [dateReadings, assignmentById, shiftFilter, fuelFilter, nozzleFilter, staffFilter]);
+
+  const filteredPayments = useMemo(() => {
+    return payments.filter((p) => {
+      const assign = assignmentById.get(p.shiftAssignmentId);
+      if (shiftFilter !== 'ALL' && assign?.shiftConfigId !== shiftFilter) return false;
+      if (staffFilter !== 'ALL' && p.staffProfileId !== staffFilter && assign?.staffProfileId !== staffFilter) {
+        return false;
+      }
+      if (fuelFilter !== 'ALL') {
+        const hasFuel = p.nozzleBreakdown.some((n) => n.fuelType === fuelFilter);
+        if (!hasFuel) return false;
+      }
+      if (nozzleFilter !== 'ALL') {
+        const hasNozzle = p.nozzleBreakdown.some((n) => n.dispensingPointId === nozzleFilter);
+        if (!hasNozzle) return false;
+      }
+      return true;
+    });
+  }, [payments, assignmentById, shiftFilter, staffFilter, fuelFilter, nozzleFilter]);
+
+  const hasFiltersActive =
+    shiftFilter !== 'ALL' || fuelFilter !== 'ALL' || nozzleFilter !== 'ALL' || staffFilter !== 'ALL';
+
+  // Consolidated sales metrics (filtered)
+  const salesTotals = useMemo(() => {
+    let petrolLiters = 0;
+    let petrolAmount = 0;
+    let dieselLiters = 0;
+    let dieselAmount = 0;
+    let otherLiters = 0;
+    let otherAmount = 0;
+
+    filteredReadings.forEach((r) => {
+      const sold =
+        r.consumedLiters != null
+          ? Number(r.consumedLiters)
+          : r.openingTotalizerLiters != null && r.closingTotalizerLiters != null
+            ? Math.max(0, calculateFuelSold(r.openingTotalizerLiters, r.closingTotalizerLiters))
+            : 0;
+      const amt = Math.round(sold * (fuelPriceMap[r.fuelType] ?? 0) * 100) / 100;
+
+      if (r.fuelType === 'PETROL') {
+        petrolLiters += sold;
+        petrolAmount += amt;
+      } else if (r.fuelType === 'DIESEL') {
+        dieselLiters += sold;
+        dieselAmount += amt;
+      } else {
+        otherLiters += sold;
+        otherAmount += amt;
+      }
+    });
+
+    const computedLiters = Math.round((petrolLiters + dieselLiters + otherLiters) * 100) / 100;
+    const totalLiters =
+      !hasFiltersActive && computedLiters === 0 && dailySales?.totalSalesLiters
+        ? Number(dailySales.totalSalesLiters)
+        : computedLiters;
+    const totalAmount = Math.round((petrolAmount + dieselAmount + otherAmount) * 100) / 100;
+
+    const cashTotal = filteredPayments.reduce((s, p) => s + p.cashAmount, 0);
+    const upiTotal = filteredPayments.reduce((s, p) => s + p.upiAmount, 0);
+    const cardTotal = filteredPayments.reduce((s, p) => s + p.cardAmount, 0);
+    const totalCollected = cashTotal + upiTotal + cardTotal;
+    const totalPaymentDiscrepancy = filteredPayments.reduce((s, p) => s + p.paymentDifference, 0);
+
     return {
-      completed: handovers.filter((h) => h.status === 'COMPLETED' || h.status === 'RESOLVED').length,
-      unresolved: handovers.filter((h) => h.status === 'DISCREPANCY').length,
-      pending: handovers.filter((h) => h.status === 'PENDING').length,
+      totalLiters,
+      totalAmount,
+      petrolLiters,
+      petrolAmount,
+      dieselLiters,
+      dieselAmount,
+      otherLiters,
+      otherAmount,
+      cashTotal,
+      upiTotal,
+      cardTotal,
+      totalCollected,
+      totalPaymentDiscrepancy,
     };
-  }, [handovers]);
+  }, [filteredReadings, filteredPayments, fuelPriceMap, hasFiltersActive, dailySales]);
+
+  // Ongoing vs Completed shifts
+  const ongoingShiftsCount = useMemo(
+    () => assignments.filter((a) => a.status === 'SCHEDULED' || a.status === 'ACTIVE').length,
+    [assignments]
+  );
+
+  const shiftWiseRows = useMemo(() => {
+    return shiftConfigs
+      .filter((c) => shiftFilter === 'ALL' || c.id === shiftFilter)
+      .map((cfg) => {
+        const cfgAssignments = assignments.filter((a) => a.shiftConfigId === cfg.id);
+        const cfgAssignmentIds = new Set(cfgAssignments.map((a) => a.id));
+        const cfgReadings = filteredReadings.filter((r) => r.shiftAssignmentId && cfgAssignmentIds.has(r.shiftAssignmentId));
+        const litersSold = cfgReadings.reduce((sum, r) => {
+          const sold =
+            r.consumedLiters != null
+              ? Number(r.consumedLiters)
+              : r.openingTotalizerLiters != null && r.closingTotalizerLiters != null
+                ? Math.max(0, calculateFuelSold(r.openingTotalizerLiters, r.closingTotalizerLiters))
+                : 0;
+          return sum + sold;
+        }, 0);
+        const salesAmount = cfgReadings.reduce((sum, r) => {
+          const sold =
+            r.consumedLiters != null
+              ? Number(r.consumedLiters)
+              : r.openingTotalizerLiters != null && r.closingTotalizerLiters != null
+                ? Math.max(0, calculateFuelSold(r.openingTotalizerLiters, r.closingTotalizerLiters))
+                : 0;
+          return sum + sold * (fuelPriceMap[r.fuelType] ?? 0);
+        }, 0);
+
+        const anyInProgress = cfgAssignments.some((a) => a.status === 'ACTIVE' || a.status === 'SCHEDULED');
+        const allCompleted = cfgAssignments.length > 0 && cfgAssignments.every((a) => a.status === 'COMPLETED');
+        const statusLabel =
+          cfgAssignments.length === 0 ? 'Unassigned' : anyInProgress ? 'Ongoing / Incomplete' : allCompleted ? 'Completed' : 'In Progress';
+
+        return {
+          shiftConfigId: cfg.id,
+          shiftName: cfg.name,
+          litersSold: Math.round(litersSold * 100) / 100,
+          salesAmount: Math.round(salesAmount * 100) / 100,
+          isOngoing: anyInProgress || cfgAssignments.length === 0,
+          statusLabel,
+        };
+      });
+  }, [shiftConfigs, shiftFilter, assignments, filteredReadings, fuelPriceMap]);
+
+  const nozzleWiseRows = useMemo(() => {
+    return nozzles
+      .filter((n) => (nozzleFilter === 'ALL' || n.id === nozzleFilter) && (fuelFilter === 'ALL' || n.fuelType === fuelFilter))
+      .map((n) => {
+        const nReadings = filteredReadings.filter((r) => r.dispensingPointId === n.id);
+        const litersSold = nReadings.reduce((sum, r) => {
+          const sold =
+            r.consumedLiters != null
+              ? Number(r.consumedLiters)
+              : r.openingTotalizerLiters != null && r.closingTotalizerLiters != null
+                ? Math.max(0, calculateFuelSold(r.openingTotalizerLiters, r.closingTotalizerLiters))
+                : 0;
+          return sum + sold;
+        }, 0);
+        const salesAmount = Math.round(litersSold * (fuelPriceMap[n.fuelType] ?? 0) * 100) / 100;
+        return {
+          dispensingPointId: n.id,
+          pointCode: n.pointCode,
+          pointName: n.name,
+          fuelType: n.fuelType,
+          litersSold: Math.round(litersSold * 100) / 100,
+          salesAmount,
+        };
+      })
+      .filter((row) => row.litersSold > 0 || nozzleFilter !== 'ALL');
+  }, [nozzles, nozzleFilter, fuelFilter, filteredReadings, fuelPriceMap]);
+
+  const staffWiseRows = useMemo(() => {
+    return staffList
+      .filter((s) => staffFilter === 'ALL' || s.id === staffFilter)
+      .map((s) => {
+        const staffAssignments = assignments.filter((a) => a.staffProfileId === s.id);
+        const ids = new Set(staffAssignments.map((a) => a.id));
+        const stReadings = filteredReadings.filter((r) => r.shiftAssignmentId && ids.has(r.shiftAssignmentId));
+        const litersSold = stReadings.reduce((sum, r) => {
+          const sold =
+            r.consumedLiters != null
+              ? Number(r.consumedLiters)
+              : r.openingTotalizerLiters != null && r.closingTotalizerLiters != null
+                ? Math.max(0, calculateFuelSold(r.openingTotalizerLiters, r.closingTotalizerLiters))
+                : 0;
+          return sum + sold;
+        }, 0);
+        const expectedAmount = stReadings.reduce((sum, r) => {
+          const sold =
+            r.consumedLiters != null
+              ? Number(r.consumedLiters)
+              : r.openingTotalizerLiters != null && r.closingTotalizerLiters != null
+                ? Math.max(0, calculateFuelSold(r.openingTotalizerLiters, r.closingTotalizerLiters))
+                : 0;
+          return sum + sold * (fuelPriceMap[r.fuelType] ?? 0);
+        }, 0);
+        const stPayments = filteredPayments.filter((p) => ids.has(p.shiftAssignmentId));
+        const collectedAmount = stPayments.reduce((sum, p) => sum + p.totalCollected, 0);
+
+        return {
+          staffId: s.id,
+          staffName: s.fullName,
+          employeeCode: s.employeeCode,
+          shiftsCount: staffAssignments.length,
+          litersSold: Math.round(litersSold * 100) / 100,
+          expectedAmount: Math.round(expectedAmount * 100) / 100,
+          collectedAmount: Math.round(collectedAmount * 100) / 100,
+        };
+      })
+      .filter((row) => row.shiftsCount > 0 || row.litersSold > 0 || staffFilter !== 'ALL');
+  }, [staffList, staffFilter, assignments, filteredReadings, filteredPayments, fuelPriceMap]);
 
   const handleRecalculate = async () => {
     if (!selectedStationId) return;
@@ -162,7 +401,7 @@ export const DealerDailySalesPage: React.FC = () => {
     try {
       const updated = await retailerService.recalculateDailySales(selectedStationId, businessDate.format('YYYY-MM-DD'));
       setDailySales(updated);
-      showToast.success('Daily sales recalculated from backend meter readings');
+      showToast.success('Daily sales recalculated from meter readings');
       await loadDailyData();
     } catch (err) {
       showToast.error(getApiErrorMessage(err, 'Failed to recalculate daily sales'));
@@ -186,6 +425,27 @@ export const DealerDailySalesPage: React.FC = () => {
     }
   };
 
+  const openPriceModal = () => {
+    const init: Record<string, number> = {};
+    fuelPrices.forEach((p) => {
+      init[p.fuelType] = p.pricePerLiter;
+    });
+    priceForm.setFieldsValue(init);
+    setPriceModalOpen(true);
+  };
+
+  const handleSavePrices = async (values: Record<BackendFuelType, number>) => {
+    if (!selectedStationId) return;
+    const updated = fuelPrices.map((p) => ({
+      ...p,
+      pricePerLiter: Number(values[p.fuelType] ?? p.pricePerLiter),
+    }));
+    const saved = shiftOperationsService.saveFuelPrices(selectedStationId, updated);
+    setFuelPrices(saved);
+    setPriceModalOpen(false);
+    showToast.success('Applicable fuel prices updated');
+  };
+
   if (loading) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
@@ -194,22 +454,19 @@ export const DealerDailySalesPage: React.FC = () => {
     );
   }
 
-  const isFinalized = dailySales?.status === 'FINALIZED';
-  const pendingShifts = Math.max(
-    0,
-    (dailySales?.totalShiftsConfigured || 0) - (dailySales?.completedShiftsCount || 0)
-  );
+  const isFinalized = dailySales?.status === 'FINALIZED' && ongoingShiftsCount === 0;
+  const incompleteDay = ongoingShiftsCount > 0 || handovers.some((h) => h.status === 'PENDING' || h.status === 'DISCREPANCY');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
         <div>
           <Title level={3} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 10 }}>
-            <HugeIcon icon={Analytics01Icon} size={24} color="var(--primary-color)" />
-            Daily Sales Dashboard
+            <BarChart3 size={22} color="var(--primary-color)" />
+            Daily Sales Summary
           </Title>
           <Text type="secondary">
-            Backend-verified daily fuel sales, nozzle/shift/fuel breakdowns, handover readiness, and live tank inventory
+            Consolidated fuel sales, shift/nozzle/staff breakdowns, payment collections, and live provisional vs finalized status.
           </Text>
         </div>
 
@@ -221,7 +478,10 @@ export const DealerDailySalesPage: React.FC = () => {
             options={stations.map((s) => ({ value: s.id, label: `${s.name} (${s.stationCode})` }))}
           />
           <DatePicker value={businessDate} onChange={(d) => d && setBusinessDate(d)} allowClear={false} />
-          <Button icon={<HugeIcon icon={RefreshIcon} size={16} />} onClick={() => void loadDailyData()} loading={refreshing}>
+          <Button icon={<IndianRupee size={15} />} onClick={openPriceModal}>
+            Fuel Prices
+          </Button>
+          <Button icon={<RefreshCw size={15} />} onClick={() => void loadDailyData()} loading={refreshing}>
             Refresh
           </Button>
           <Button onClick={() => void handleRecalculate()} loading={actionLoading}>
@@ -230,7 +490,7 @@ export const DealerDailySalesPage: React.FC = () => {
           {canFinalize && (
             <Button
               type="primary"
-              disabled={Boolean(dailySales?.finalizationBlocked) || isFinalized}
+              disabled={Boolean(dailySales?.finalizationBlocked) || isFinalized || ongoingShiftsCount > 0}
               loading={actionLoading}
               onClick={() => void handleFinalize()}
             >
@@ -240,114 +500,277 @@ export const DealerDailySalesPage: React.FC = () => {
         </Space>
       </div>
 
+      {/* Ongoing vs Finalized Status Alerts */}
+      {incompleteDay && !isFinalized && (
+        <Alert
+          type="warning"
+          showIcon
+          icon={<Clock size={18} color="#d97706" />}
+          message="Provisional Summary — Ongoing Shifts In Progress"
+          description={`${ongoingShiftsCount} shift assignment(s) are still Scheduled or In Progress. Incomplete daily sales are shown as provisional and cannot be marked finalized until all shifts and handovers complete.`}
+        />
+      )}
+
       {dailySales?.finalizationBlocked && (
         <Alert
           type="error"
           showIcon
-          icon={<HugeIcon icon={Alert02Icon} size={18} color="#dc2626" />}
+          icon={<AlertTriangle size={18} color="#dc2626" />}
           message="Daily Sales Finalization Blocked"
           description={dailySales.finalizationBlockReason || `${dailySales.unresolvedDiscrepancyCount} unresolved handover discrepancies exist.`}
         />
       )}
 
+      {/* Filters: Date, Shift, Fuel Type, Nozzle, Staff */}
+      <Card size="small">
+        <Space wrap size="middle">
+          <Select
+            style={{ width: 170 }}
+            value={shiftFilter}
+            onChange={setShiftFilter}
+            options={[
+              { value: 'ALL', label: 'All Shifts' },
+              ...shiftConfigs.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+          <Select
+            style={{ width: 170 }}
+            value={fuelFilter}
+            onChange={setFuelFilter}
+            options={[
+              { value: 'ALL', label: 'All Fuel Types' },
+              { value: 'PETROL', label: 'Petrol (MS)' },
+              { value: 'DIESEL', label: 'Diesel (HSD)' },
+              { value: 'POWER_PETROL', label: 'XP95 / Speed Petrol' },
+              { value: 'DEF', label: 'DEF' },
+            ]}
+          />
+          <Select
+            style={{ width: 190 }}
+            value={nozzleFilter}
+            onChange={setNozzleFilter}
+            options={[
+              { value: 'ALL', label: 'All Nozzles' },
+              ...nozzles.map((n) => ({ value: n.id, label: `${n.pointCode} — ${n.name}` })),
+            ]}
+          />
+          <Select
+            style={{ width: 190 }}
+            value={staffFilter}
+            onChange={setStaffFilter}
+            options={[
+              { value: 'ALL', label: 'All Staff' },
+              ...staffList.map((s) => ({ value: s.id, label: `${s.fullName} (${s.employeeCode})` })),
+            ]}
+          />
+          {hasFiltersActive && (
+            <Button
+              size="small"
+              onClick={() => {
+                setShiftFilter('ALL');
+                setFuelFilter('ALL');
+                setNozzleFilter('ALL');
+                setStaffFilter('ALL');
+              }}
+            >
+              Clear Filters
+            </Button>
+          )}
+        </Space>
+      </Card>
+
+      {/* Top Fuel & Revenue KPIs */}
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} lg={6}>
           <Card size="small">
             <Statistic
-              title="Total Daily Fuel Sales"
-              value={Number(dailySales?.totalSalesLiters || 0)}
+              title="Total Fuel Sold"
+              value={salesTotals.totalLiters}
               suffix="L"
               precision={2}
-              prefix={<HugeIcon icon={FuelStationIcon} size={18} color="var(--primary-color)" />}
+              prefix={<Fuel size={17} color="var(--primary-color)" />}
             />
-            <Tag color={isFinalized ? 'green' : 'gold'} style={{ marginTop: 8 }}>
-              {dailySales?.status || 'PROVISIONAL'}
+            <Tag color={isFinalized ? 'green' : 'gold'} style={{ marginTop: 6 }}>
+              {isFinalized ? 'FINALIZED' : 'PROVISIONAL (ONGOING)'}
             </Tag>
           </Card>
         </Col>
         <Col xs={24} sm={12} lg={6}>
           <Card size="small">
             <Statistic
-              title="Shifts Completed vs Pending"
-              value={`${dailySales?.completedShiftsCount || 0} / ${dailySales?.totalShiftsConfigured || 0}`}
-              suffix={pendingShifts > 0 ? `(${pendingShifts} pending)` : '(All Done)'}
-              prefix={<HugeIcon icon={Clock01Icon} size={18} />}
+              title="Total Sales Amount"
+              value={salesTotals.totalAmount}
+              precision={2}
+              prefix={<IndianRupee size={17} color="#16a34a" />}
+            />
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Based on station fuel prices
+            </Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={4}>
+          <Card size="small">
+            <Statistic title="Petrol Sales" value={salesTotals.petrolLiters} suffix="L" precision={2} />
+            <Text type="secondary" style={{ fontSize: 12 }}>{formatCurrencyInr(salesTotals.petrolAmount)}</Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={4}>
+          <Card size="small">
+            <Statistic title="Diesel Sales" value={salesTotals.dieselLiters} suffix="L" precision={2} />
+            <Text type="secondary" style={{ fontSize: 12 }}>{formatCurrencyInr(salesTotals.dieselAmount)}</Text>
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={4}>
+          <Card size="small">
+            <Statistic title="Other Fuels (XP95/DEF)" value={salesTotals.otherLiters} suffix="L" precision={2} />
+            <Text type="secondary" style={{ fontSize: 12 }}>{formatCurrencyInr(salesTotals.otherAmount)}</Text>
+          </Card>
+        </Col>
+      </Row>
+
+      {/* Payment Collections Summary */}
+      <Row gutter={[16, 16]}>
+        <Col xs={12} sm={6}>
+          <Card size="small">
+            <Statistic
+              title="Cash Collections"
+              value={salesTotals.cashTotal}
+              precision={2}
+              prefix={<IndianRupee size={16} />}
             />
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={12} sm={6}>
           <Card size="small">
             <Statistic
-              title="Completed Handovers"
-              value={handoverSummary.completed}
-              valueStyle={{ color: '#16a34a' }}
-              prefix={<HugeIcon icon={CheckmarkCircle02Icon} size={18} color="#16a34a" />}
+              title="UPI Collections"
+              value={salesTotals.upiTotal}
+              precision={2}
+              prefix={<CreditCard size={16} />}
             />
-            <Text type="secondary" style={{ fontSize: 12 }}>Pending: {handoverSummary.pending}</Text>
           </Card>
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={12} sm={6}>
           <Card size="small">
             <Statistic
-              title="Unresolved Discrepancies"
-              value={dailySales?.unresolvedDiscrepancyCount ?? handoverSummary.unresolved}
-              valueStyle={{ color: (dailySales?.unresolvedDiscrepancyCount || 0) > 0 ? '#dc2626' : '#16a34a' }}
-              prefix={<HugeIcon icon={ArrowLeftRightIcon} size={18} />}
+              title="Card Collections"
+              value={salesTotals.cardTotal}
+              precision={2}
+              prefix={<CreditCard size={16} />}
+            />
+          </Card>
+        </Col>
+        <Col xs={12} sm={6}>
+          <Card size="small">
+            <Statistic
+              title="Total Payment Discrepancy"
+              value={salesTotals.totalPaymentDiscrepancy}
+              precision={2}
+              prefix={<IndianRupee size={16} />}
+              valueStyle={{
+                color: Math.abs(salesTotals.totalPaymentDiscrepancy) < 0.01 ? '#16a34a' : '#dc2626',
+              }}
             />
           </Card>
         </Col>
       </Row>
 
+      {/* Shift-wise, Nozzle-wise, Staff-wise Sales */}
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={8}>
-          <Card title="Fuel-Type Consumption" size="small">
-            {(dailySales?.fuelTypeWiseSales || []).length === 0 ? (
-              <Empty description="No closed sales for this date" />
-            ) : (
-              <Table
-                rowKey="fuelType"
-                size="small"
-                pagination={false}
-                dataSource={dailySales?.fuelTypeWiseSales || []}
-                columns={[
-                  { title: 'Fuel Type', dataIndex: 'fuelType', render: (f) => <Tag color="blue">{mapFuelTypeLabel(f)}</Tag> },
-                  { title: 'Sold (L)', dataIndex: 'litersSold', render: (v: number) => <Text strong>{Number(v).toLocaleString()} L</Text> },
-                ]}
-              />
-            )}
-          </Card>
-        </Col>
-        <Col xs={24} lg={8}>
-          <Card title="Shift-Wise Consumption" size="small">
-            {(dailySales?.shiftWiseSales || []).length === 0 ? (
-              <Empty description="No shift consumption recorded" />
+          <Card title="Shift-Wise Sales (Ongoing vs Completed)" size="small">
+            {shiftWiseRows.length === 0 ? (
+              <Empty description="No shift data" />
             ) : (
               <Table
                 rowKey="shiftConfigId"
                 size="small"
                 pagination={false}
-                dataSource={dailySales?.shiftWiseSales || []}
+                dataSource={shiftWiseRows}
                 columns={[
-                  { title: 'Shift', dataIndex: 'shiftName' },
-                  { title: 'Sold (L)', dataIndex: 'litersSold', render: (v: number) => <Text strong>{Number(v).toLocaleString()} L</Text> },
+                  {
+                    title: 'Shift',
+                    key: 'shift',
+                    render: (_, r) => (
+                      <div>
+                        <Text strong>{r.shiftName}</Text>
+                        <div>
+                          <Tag color={r.isOngoing ? 'processing' : 'success'} style={{ fontSize: 11 }}>
+                            {r.statusLabel}
+                          </Tag>
+                        </div>
+                      </div>
+                    ),
+                  },
+                  { title: 'Sold (L)', dataIndex: 'litersSold', render: (v: number) => `${v.toLocaleString()} L` },
+                  { title: 'Amount', dataIndex: 'salesAmount', render: (v: number) => <Text strong>{formatCurrencyInr(v)}</Text> },
                 ]}
               />
             )}
           </Card>
         </Col>
+
         <Col xs={24} lg={8}>
-          <Card title="Tank-Wise Consumption & Stock" size="small">
-            {tankWiseConsumption.length === 0 ? (
-              <Empty description="No tank data" />
+          <Card title="Nozzle-Wise Sales" size="small">
+            {nozzleWiseRows.length === 0 ? (
+              <Empty description="No nozzle sales for filter" />
             ) : (
               <Table
-                rowKey="tankId"
+                rowKey="dispensingPointId"
                 size="small"
                 pagination={false}
-                dataSource={tankWiseConsumption}
+                dataSource={nozzleWiseRows}
                 columns={[
-                  { title: 'Tank', dataIndex: 'tankName', render: (n, r) => `${n} (${mapFuelTypeLabel(r.fuelType)})` },
-                  { title: 'Dispensed (L)', dataIndex: 'litersSold', render: (v: number) => <Text strong>{Number(v).toLocaleString()} L</Text> },
+                  {
+                    title: 'Nozzle',
+                    key: 'nozzle',
+                    render: (_, r) => (
+                      <Space size={4}>
+                        <Tag color="blue">{r.pointCode}</Tag>
+                        <span>{mapFuelTypeLabel(r.fuelType)}</span>
+                      </Space>
+                    ),
+                  },
+                  { title: 'Sold (L)', dataIndex: 'litersSold', render: (v: number) => `${v.toLocaleString()} L` },
+                  { title: 'Amount', dataIndex: 'salesAmount', render: (v: number) => <Text strong>{formatCurrencyInr(v)}</Text> },
+                ]}
+              />
+            )}
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={8}>
+          <Card title="Staff-Wise Sales & Collection" size="small">
+            {staffWiseRows.length === 0 ? (
+              <Empty description="No staff sales for filter" />
+            ) : (
+              <Table
+                rowKey="staffId"
+                size="small"
+                pagination={false}
+                dataSource={staffWiseRows}
+                columns={[
+                  {
+                    title: 'Staff',
+                    key: 'staff',
+                    render: (_, r) => (
+                      <div>
+                        <Text strong>{r.staffName}</Text>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{r.shiftsCount} shift(s)</div>
+                      </div>
+                    ),
+                  },
+                  { title: 'Sold (L)', dataIndex: 'litersSold', render: (v: number) => `${v.toLocaleString()} L` },
+                  {
+                    title: 'Expected / Coll.',
+                    key: 'amt',
+                    render: (_, r) => (
+                      <div style={{ fontSize: 12 }}>
+                        <div>Exp: {formatCurrencyInr(r.expectedAmount)}</div>
+                        <Text strong>Coll: {formatCurrencyInr(r.collectedAmount)}</Text>
+                      </div>
+                    ),
+                  },
                 ]}
               />
             )}
@@ -355,69 +778,76 @@ export const DealerDailySalesPage: React.FC = () => {
         </Col>
       </Row>
 
+      {/* Active Shift Progress & Tank Stock Snapshot */}
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={12}>
-          <Card title="Nozzle-Wise Sales (Backend Breakdown)">
-            <Table
-              rowKey="dispensingPointId"
-              size="small"
-              pagination={false}
-              dataSource={dailySales?.nozzleWiseSales || []}
-              columns={[
-                { title: 'Code', dataIndex: 'pointCode', render: (c: string) => <Tag color="blue">{c}</Tag> },
-                { title: 'Nozzle', dataIndex: 'pointName' },
-                { title: 'Fuel', dataIndex: 'fuelType', render: (f) => mapFuelTypeLabel(f) },
-                { title: 'Liters Sold', dataIndex: 'litersSold', render: (v: number) => <Text strong>{Number(v).toLocaleString()} L</Text> },
-              ]}
-            />
+          <Card title={`Shift Status Overview (${businessDate.format('DD MMM YYYY')})`}>
+            {assignments.length === 0 ? (
+              <Empty description="No shift assignments for this date" />
+            ) : (
+              <Table
+                rowKey="id"
+                size="small"
+                pagination={{ pageSize: 6 }}
+                dataSource={assignments}
+                columns={[
+                  { title: 'Shift', dataIndex: 'shiftName' },
+                  { title: 'Staff', dataIndex: 'staffName' },
+                  { title: 'Nozzle', render: (_, r) => r.dispensingPointName || 'Station-wide' },
+                  {
+                    title: 'Status',
+                    key: 'status',
+                    render: (_, r) => {
+                      const st = mapShiftOperationalStatus(r.status);
+                      return <Tag color={getOperationalStatusTagColor(st)}>{st}</Tag>;
+                    },
+                  },
+                ]}
+              />
+            )}
           </Card>
         </Col>
+
         <Col xs={24} lg={12}>
-          <Card title="Updated Tank Inventory" extra={<HugeIcon icon={Fuel01Icon} size={18} color="var(--primary-color)" />}>
+          <Card
+            title="Storage Tank Stock Status"
+            extra={
+              <Button size="small" icon={<Database size={13} />} onClick={() => navigate('/dealer/inventory')}>
+                Inventory &amp; Reorder
+              </Button>
+            }
+          >
             <Row gutter={[12, 12]}>
-              {tanks.map((t) => (
-                <Col span={24} key={t.id}>
-                  <Card size="small">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <Text strong>
-                        {t.tankName} ({mapFuelTypeLabel(t.fuelType)})
+              {tankConfigs.map((t) => {
+                const pct = t.capacityLiters > 0 ? Math.round((t.currentVolumeLiters / t.capacityLiters) * 100) : 0;
+                const stockStatus = getTankStockStatus(
+                  t.currentVolumeLiters,
+                  t.minOperationalLiters,
+                  t.reorderThresholdLiters
+                );
+                return (
+                  <Col span={24} key={t.tankId}>
+                    <Card size="small">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <Text strong>
+                          {t.tankName} ({mapFuelTypeLabel(t.fuelType)})
+                        </Text>
+                        <Tag color={stockStatus === 'Critical Stock' ? 'error' : stockStatus === 'Low Stock' ? 'warning' : 'success'}>
+                          {stockStatus}
+                        </Tag>
+                      </div>
+                      <Progress percent={Math.min(100, Math.max(0, pct))} size="small" />
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {t.currentVolumeLiters.toLocaleString()} L / {t.capacityLiters.toLocaleString()} L (Reorder at {t.reorderThresholdLiters.toLocaleString()} L)
                       </Text>
-                      <Tag color={t.riskStatus === 'AT_RISK' ? 'red' : t.riskStatus === 'ORDER_SOON' ? 'orange' : 'green'}>
-                        {t.riskStatus} • {t.daysLeft}d left
-                      </Tag>
-                    </div>
-                    <Progress percent={Math.round(t.fillPercentage)} size="small" />
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {t.currentVolumeLiters.toLocaleString()} L / {t.capacityLiters.toLocaleString()} L
-                    </Text>
-                  </Card>
-                </Col>
-              ))}
+                    </Card>
+                  </Col>
+                );
+              })}
             </Row>
           </Card>
         </Col>
       </Row>
-
-      <Card title={`Nozzle Opening & Closing Meter Readings (${businessDate.format('YYYY-MM-DD')})`}>
-        {dateReadings.length === 0 ? (
-          <Empty description="No meter readings captured on this business date" />
-        ) : (
-          <Table
-            rowKey="id"
-            size="small"
-            dataSource={dateReadings}
-            scroll={{ x: 840 }}
-            columns={[
-              { title: 'Nozzle', dataIndex: 'dispensingPointName', render: (v) => <Text strong>{v}</Text> },
-              { title: 'Fuel', dataIndex: 'fuelType', render: (f) => <Tag>{mapFuelTypeLabel(f)}</Tag> },
-              { title: 'Opening (L)', dataIndex: 'openingTotalizerLiters', render: (v) => (v != null ? `${Number(v).toLocaleString()} L` : '—') },
-              { title: 'Closing (L)', dataIndex: 'closingTotalizerLiters', render: (v) => (v != null ? `${Number(v).toLocaleString()} L` : 'Pending') },
-              { title: 'Consumed (L)', dataIndex: 'consumedLiters', render: (v) => (v != null ? <Text strong>{Number(v).toLocaleString()} L</Text> : '—') },
-              { title: 'Status', dataIndex: 'status', render: (s) => <Tag color={s === 'FLAGGED_INCONSISTENT' ? 'red' : 'green'}>{s}</Tag> },
-            ]}
-          />
-        )}
-      </Card>
 
       {history.length > 0 && (
         <Card title="Recent Daily Sales History">
@@ -430,12 +860,42 @@ export const DealerDailySalesPage: React.FC = () => {
               { title: 'Date', dataIndex: 'businessDate' },
               { title: 'Total Sales (L)', dataIndex: 'totalSalesLiters', render: (v: number) => `${Number(v).toLocaleString()} L` },
               { title: 'Shifts', render: (_, r) => `${r.completedShiftsCount} / ${r.totalShiftsConfigured}` },
-              { title: 'Status', dataIndex: 'status', render: (s) => <Tag color={s === 'FINALIZED' ? 'green' : 'gold'}>{s}</Tag> },
+              {
+                title: 'Status',
+                dataIndex: 'status',
+                render: (s) => (
+                  <Tag color={s === 'FINALIZED' ? 'green' : 'gold'} icon={s === 'FINALIZED' ? <CheckCircle2 size={11} style={{ marginRight: 3, verticalAlign: 'middle' }} /> : undefined}>
+                    {s}
+                  </Tag>
+                ),
+              },
             ]}
           />
         </Card>
       )}
+
+      {/* Configure Fuel Prices Modal */}
+      <Modal
+        open={priceModalOpen}
+        title="Configure Applicable Fuel Prices (₹ / Litre)"
+        onCancel={() => setPriceModalOpen(false)}
+        footer={null}
+        destroyOnClose
+      >
+        <Form form={priceForm} layout="vertical" onFinish={handleSavePrices}>
+          {fuelPrices.map((p) => (
+            <Form.Item key={p.fuelType} name={p.fuelType} label={p.label} rules={[{ required: true }]}>
+              <InputNumber min={1} precision={2} prefix="₹" style={{ width: '100%' }} />
+            </Form.Item>
+          ))}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => setPriceModalOpen(false)}>Cancel</Button>
+            <Button type="primary" htmlType="submit">
+              Save Fuel Prices
+            </Button>
+          </div>
+        </Form>
+      </Modal>
     </div>
   );
 };
-
