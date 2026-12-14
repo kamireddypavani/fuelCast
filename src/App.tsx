@@ -1,8 +1,11 @@
 import React, { useMemo, useEffect } from 'react';
 import { createBrowserRouter, RouterProvider, Navigate } from 'react-router-dom';
 import { ConfigProvider } from 'antd';
-import { useAppSelector } from './redux/hooks';
-import type { UserRole } from './redux/slices/authSlice';
+import { useAppDispatch, useAppSelector } from './redux/hooks';
+import { loginAsUser, logout, setUserModules, userResponseToSession, type UserRole } from './redux/slices/authSlice';
+import { getAccessToken } from './services/apiClient';
+import { authService } from './services/authService';
+import { canApproveCorrections } from './utils/permissions';
 import { resolveThemeDefinition, createAntdThemeConfig, applyThemeToDocument } from './theme/themeManager';
 import AppLayout from './layouts/AppLayout';
 import LoginPage from './pages/login/login';
@@ -15,6 +18,17 @@ import { DealerProfilePage } from './pages/dealer/DealerProfilePage';
 import { DealerAddStationPage } from './pages/dealer/DealerAddStationPage';
 import { DealerComplaintsPage } from './pages/dealer/DealerComplaintsPage';
 import { DealerAiForecastPage } from './pages/dealer/DealerAiForecastPage';
+import { DealerNozzleManagementPage } from './pages/dealer/DealerNozzleManagementPage';
+import { DealerStaffManagementPage } from './pages/dealer/DealerStaffManagementPage';
+import { DealerShiftConfigurationPage } from './pages/dealer/DealerShiftConfigurationPage';
+import { DealerHandoverMonitoringPage } from './pages/dealer/DealerHandoverMonitoringPage';
+import { DealerReadingApprovalsPage } from './pages/dealer/DealerReadingApprovalsPage';
+import { DealerDailySalesPage } from './pages/dealer/DealerDailySalesPage';
+
+// Staff Portal Module Pages
+import { StaffMeterReadingsPage } from './pages/staff/StaffMeterReadingsPage';
+import { StaffShiftHandoverPage } from './pages/staff/StaffShiftHandoverPage';
+import { StaffEditRequestsPage } from './pages/staff/StaffEditRequestsPage';
 
 // Distributor Module Pages (S Series)
 import NetworkDashboard from './pages/distributor/NetworkDashboard';
@@ -42,32 +56,48 @@ import AuditSecurityPage from './pages/admin/AuditSecurityPage';
 
 import './styles/global.css';
 
-/**
- * Senior Developer Enterprise RoleRedirect:
- * Redirects user to their dedicated portal based on their authenticated role.
- */
 const RoleRedirect: React.FC = () => {
-  const user = useAppSelector((state) => state.auth.user);
-  if (user?.role === 'ADMIN') {
+  const { isAuthenticated, user } = useAppSelector((state) => state.auth);
+  if (!isAuthenticated || !user) {
+    return <Navigate to="/login" replace />;
+  }
+  if (user.role === 'ADMIN') {
     return <Navigate to="/admin/dashboard" replace />;
   }
-  if (user?.role === 'DEALER') {
+  if (user.role === 'DEALER') {
     return <Navigate to="/dealer/dashboard" replace />;
+  }
+  if (user.role === 'STAFF') {
+    return <Navigate to="/staff/readings" replace />;
   }
   return <Navigate to="/distributor/dashboard" replace />;
 };
 
-/**
- * Strict Role Route Guard:
- * Blocks unauthorized role access. If an Administrator, Distributor, or Dealer attempts
- * to open another role's screens, they are immediately redirected back to their own portal.
- */
-const RoleRoute: React.FC<{ role: UserRole; children: React.ReactNode }> = ({ role, children }) => {
-  const user = useAppSelector((state) => state.auth.user);
-  if (user?.role !== role) {
-    if (user?.role === 'ADMIN') return <Navigate to="/admin/dashboard" replace />;
-    if (user?.role === 'DEALER') return <Navigate to="/dealer/dashboard" replace />;
+const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, user } = useAppSelector((state) => state.auth);
+  if (!isAuthenticated || !user || !getAccessToken()) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+};
+
+const RoleRoute: React.FC<{
+  role: UserRole;
+  requireApprovalPermission?: boolean;
+  children: React.ReactNode;
+}> = ({ role, requireApprovalPermission = false, children }) => {
+  const { isAuthenticated, user } = useAppSelector((state) => state.auth);
+  if (!isAuthenticated || !user) {
+    return <Navigate to="/login" replace />;
+  }
+  if (user.role !== role) {
+    if (user.role === 'ADMIN') return <Navigate to="/admin/dashboard" replace />;
+    if (user.role === 'DEALER') return <Navigate to="/dealer/dashboard" replace />;
+    if (user.role === 'STAFF') return <Navigate to="/staff/readings" replace />;
     return <Navigate to="/distributor/dashboard" replace />;
+  }
+  if (requireApprovalPermission && !canApproveCorrections(user)) {
+    return <Navigate to="/staff/readings" replace />;
   }
   return <>{children}</>;
 };
@@ -78,10 +108,14 @@ const router = createBrowserRouter([
     path: '/login',
     element: <LoginPage />,
   },
-  // 2. Main Portal Shell
+  // 2. Main Portal Shell (Protected)
   {
     path: '/',
-    element: <AppLayout />,
+    element: (
+      <RequireAuth>
+        <AppLayout />
+      </RequireAuth>
+    ),
     children: [
       {
         index: true,
@@ -146,6 +180,96 @@ const router = createBrowserRouter([
         element: (
           <RoleRoute role="DEALER">
             <DealerProfilePage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/nozzles',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerNozzleManagementPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/staff',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerStaffManagementPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/shifts',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerShiftConfigurationPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/handovers',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerHandoverMonitoringPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/approvals',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerReadingApprovalsPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'dealer/daily-sales',
+        element: (
+          <RoleRoute role="DEALER">
+            <DealerDailySalesPage />
+          </RoleRoute>
+        ),
+      },
+
+      // --- Staff Portal Routes (Staff & Bunk Managers) ---
+      {
+        path: 'staff/readings',
+        element: (
+          <RoleRoute role="STAFF">
+            <StaffMeterReadingsPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'staff/handovers',
+        element: (
+          <RoleRoute role="STAFF">
+            <StaffShiftHandoverPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'staff/edit-requests',
+        element: (
+          <RoleRoute role="STAFF">
+            <StaffEditRequestsPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'staff/handover-monitoring',
+        element: (
+          <RoleRoute role="STAFF" requireApprovalPermission>
+            <DealerHandoverMonitoringPage />
+          </RoleRoute>
+        ),
+      },
+      {
+        path: 'staff/approvals',
+        element: (
+          <RoleRoute role="STAFF" requireApprovalPermission>
+            <DealerReadingApprovalsPage />
           </RoleRoute>
         ),
       },
@@ -331,6 +455,7 @@ const router = createBrowserRouter([
 ]);
 
 export default function App() {
+  const dispatch = useAppDispatch();
   const activeThemeId = useAppSelector((state) => state.theme.activeThemeId);
   const themeConfig = useMemo(() => {
     const def = resolveThemeDefinition(activeThemeId);
@@ -341,6 +466,29 @@ export default function App() {
     const def = resolveThemeDefinition(activeThemeId);
     applyThemeToDocument(def);
   }, [activeThemeId]);
+
+  // Hydrate authenticated user from backend on startup if a JWT exists
+  useEffect(() => {
+    const token = getAccessToken();
+    if (!token) return;
+    authService
+      .getCurrentUser()
+      .then(async (userRes) => {
+        const session = userResponseToSession(userRes);
+        dispatch(loginAsUser(session));
+        if (!session.modules || session.modules.length === 0) {
+          try {
+            const mods = await authService.getMyModules();
+            dispatch(setUserModules(mods));
+          } catch {
+            // fallback safely to permissions present on session
+          }
+        }
+      })
+      .catch(() => {
+        dispatch(logout());
+      });
+  }, [dispatch]);
 
   return (
     <ConfigProvider theme={themeConfig}>

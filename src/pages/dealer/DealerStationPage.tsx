@@ -1,5 +1,5 @@
 // src/pages/dealer/DealerStationPage.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Row,
@@ -18,6 +18,7 @@ import {
   message,
   Tooltip,
   Segmented,
+  Spin,
 } from 'antd';
 import {
   AlertTriangle,
@@ -30,200 +31,272 @@ import {
   CheckCircle2,
   Sparkles,
 } from 'lucide-react';
-import { MOCK_PUMPS, MOCK_ORDERS } from '../../mock/fuelcastData';
-import type { Reading } from '../../types/fuelcast';
+import { retailerService } from '../../services/retailerService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import {
+  formatRelativeTime,
+  mapFuelTypeLabel,
+  mapFuelTypeToApi,
+  mapRefillOrderToFrontend,
+  mapUrgencyToApi,
+} from '../../services/mappers';
+import type {
+  FuelTankResponse,
+  OperationalAlertResponse,
+  StationResponse,
+  TankSensorReadingResponse,
+} from '../../types/api';
+import type { RefillOrder } from '../../types/fuelcast';
+
+interface TankCardView {
+  id: string;
+  name: string;
+  fuelCode: string;
+  fuelType: string;
+  capacityLiters: number;
+  currentLiters: number;
+  safeMinLiters: number;
+  percentage: number;
+  daysRemaining: number;
+  dailyConsumption: number;
+  hourlyBurnRate: number;
+  sensorId: string;
+  sensorModel: string;
+  probeLevelMm: number;
+  ullageLiters: number;
+  waterMm: number;
+  temperatureC: number;
+  lastSync: string;
+  recommendedOrderLiters: number;
+  color: string;
+  gradient: string;
+  status: 'Critical' | 'Order Soon' | 'Optimal';
+}
+
+interface DipRow {
+  id: string;
+  timestamp: string;
+  tankName: string;
+  dipMm: number;
+  stockLiters: number;
+  type: 'Sensor' | 'Manual';
+  recordedBy: string;
+  status: 'Synced' | 'Manual';
+}
+
+function getTankPalette(fuelType: string): { color: string; gradient: string; fuelCode: string } {
+  switch (fuelType) {
+    case 'PETROL':
+      return {
+        color: '#10B981',
+        gradient: 'linear-gradient(180deg, #34D399 0%, #059669 100%)',
+        fuelCode: 'MS (Regular Petrol)',
+      };
+    case 'POWER_PETROL':
+      return {
+        color: '#A855F7',
+        gradient: 'linear-gradient(180deg, #C084FC 0%, #7E22CE 100%)',
+        fuelCode: 'XP95 (Speed Petrol)',
+      };
+    case 'DEF':
+      return {
+        color: '#06B6D4',
+        gradient: 'linear-gradient(180deg, #22D3EE 0%, #0891B2 100%)',
+        fuelCode: 'DEF (BS6 Emissions Fluid)',
+      };
+    case 'DIESEL':
+    default:
+      return {
+        color: '#2563EB',
+        gradient: 'linear-gradient(180deg, #38BDF8 0%, #1D4ED8 100%)',
+        fuelCode: 'HSD (Diesel)',
+      };
+  }
+}
 
 export const DealerStationPage: React.FC = () => {
   const navigate = useNavigate();
-  // Retail Dealer is scoped to Sharma Fuels (pump-1)
-  const myPump = MOCK_PUMPS[0];
-  const myOrders = MOCK_ORDERS.filter((o) => o.pumpId === myPump.id);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [stations, setStations] = useState<StationResponse[]>([]);
+  const [selectedStationId, setSelectedStationId] = useState<string | undefined>(undefined);
+  const [alerts, setAlerts] = useState<OperationalAlertResponse[]>([]);
+  const [myOrders, setMyOrders] = useState<RefillOrder[]>([]);
+  const [recentDips, setRecentDips] = useState<DipRow[]>([]);
+  const [sensorLatestByTank, setSensorLatestByTank] = useState<Record<string, TankSensorReadingResponse>>({});
 
   const [isDipModalOpen, setIsDipModalOpen] = useState<boolean>(false);
   const [isOrderModalOpen, setIsOrderModalOpen] = useState<boolean>(false);
+  const [submittingDip, setSubmittingDip] = useState<boolean>(false);
+  const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [telemetryViewMode, setTelemetryViewMode] = useState<string>('sensor');
   const [isSyncingSensors, setIsSyncingSensors] = useState<boolean>(false);
   const [dipForm] = Form.useForm();
   const [orderForm] = Form.useForm();
 
-  // 4 Detailed IoT Sensor Probes Telemetry across Petrol, Diesel, Speed XP95, and DEF
-  const [sensorTankData] = useState([
-    {
-      id: 'tank-1',
-      name: 'Tank 1 (High Speed Diesel)',
-      fuelCode: 'HSD (Diesel)',
-      fuelType: 'Diesel',
-      capacityLiters: 20000,
-      currentLiters: 4200,
-      safeMinLiters: 3000,
-      percentage: 21,
-      daysRemaining: 2.1,
-      dailyConsumption: 2000,
-      hourlyBurnRate: 83.3,
-      sensorId: 'ATG-SN-4410',
-      sensorModel: 'Magnetostrictive Probe Mk IV',
-      probeLevelMm: 410,
-      tankHeightMm: 2050,
-      ullageLiters: 15800,
-      waterMm: 0.0,
-      temperatureC: 28.4,
-      sensorSignalPct: 98,
-      lastSync: 'Live (15s ago)',
-      lastManualDipMm: 410,
-      lastManualDipLiters: 4200,
-      recommendedOrderLiters: 12000,
-      color: '#2563EB',
-      gradient: 'linear-gradient(180deg, #38BDF8 0%, #1D4ED8 100%)',
-      status: 'Critical' as const,
-    },
-    {
-      id: 'tank-2',
-      name: 'Tank 2 (Regular Petrol)',
-      fuelCode: 'MS (Motor Spirit 91)',
-      fuelType: 'Petrol',
-      capacityLiters: 15000,
-      currentLiters: 8550,
-      safeMinLiters: 2500,
-      percentage: 57,
-      daysRemaining: 4.9,
-      dailyConsumption: 1750,
-      hourlyBurnRate: 72.9,
-      sensorId: 'ATG-SN-4411',
-      sensorModel: 'Magnetostrictive Probe Mk IV',
-      probeLevelMm: 1140,
-      tankHeightMm: 2000,
-      ullageLiters: 6450,
-      waterMm: 0.0,
-      temperatureC: 27.9,
-      sensorSignalPct: 95,
-      lastSync: 'Live (25s ago)',
-      lastManualDipMm: 820,
-      lastManualDipLiters: 8550,
-      recommendedOrderLiters: 4000,
-      color: '#10B981',
-      gradient: 'linear-gradient(180deg, #34D399 0%, #059669 100%)',
-      status: 'Order Soon' as const,
-    },
-    {
-      id: 'tank-3',
-      name: 'Tank 3 (Speed Premium XP95)',
-      fuelCode: 'XP95 (High Octane Petrol)',
-      fuelType: 'Speed',
-      capacityLiters: 10000,
-      currentLiters: 7900,
-      safeMinLiters: 1500,
-      percentage: 79,
-      daysRemaining: 18.0,
-      dailyConsumption: 440,
-      hourlyBurnRate: 18.3,
-      sensorId: 'ATG-SN-4412',
-      sensorModel: 'Magnetostrictive Probe Mk IV',
-      probeLevelMm: 1580,
-      tankHeightMm: 2000,
-      ullageLiters: 2100,
-      waterMm: 0.0,
-      temperatureC: 28.1,
-      sensorSignalPct: 99,
-      lastSync: 'Live (8s ago)',
-      lastManualDipMm: 1150,
-      lastManualDipLiters: 7900,
-      recommendedOrderLiters: 0,
-      color: '#A855F7',
-      gradient: 'linear-gradient(180deg, #C084FC 0%, #7E22CE 100%)',
-      status: 'Optimal' as const,
-    },
-    {
-      id: 'tank-4',
-      name: 'Tank 4 (DEF / AdBlue Automotive Urea)',
-      fuelCode: 'DEF (BS6 Emissions Fluid)',
-      fuelType: 'DEF',
-      capacityLiters: 3000,
-      currentLiters: 1850,
-      safeMinLiters: 500,
-      percentage: 62,
-      daysRemaining: 15.4,
-      dailyConsumption: 120,
-      hourlyBurnRate: 5.0,
-      sensorId: 'ATG-SN-4413',
-      sensorModel: 'Ultrasonic Liquid Probe',
-      probeLevelMm: 1240,
-      tankHeightMm: 2000,
-      ullageLiters: 1150,
-      waterMm: 0.0,
-      temperatureC: 26.5,
-      sensorSignalPct: 96,
-      lastSync: 'Live (45s ago)',
-      lastManualDipMm: 1240,
-      lastManualDipLiters: 1850,
-      recommendedOrderLiters: 1000,
-      color: '#06B6D4',
-      gradient: 'linear-gradient(180deg, #22D3EE 0%, #0891B2 100%)',
-      status: 'Optimal' as const,
-    },
-  ]);
+  const loadStationData = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
+    try {
+      const [dashboard, ordersRes] = await Promise.all([
+        retailerService.getDashboard(),
+        retailerService.getMyRefillOrders(),
+      ]);
+      const stList = dashboard.stations || [];
+      setStations(stList);
+      setAlerts(dashboard.activeAlerts || []);
 
-  const handleRefreshSensors = () => {
-    setIsSyncingSensors(true);
-    setTimeout(() => {
-      setIsSyncingSensors(false);
-      message.success('IoT ATG Sensor Probes re-polled via 4G gateway. All 4 telemetry channels nominal.');
-    }, 600);
-  };
+      const activeStation =
+        stList.find((s) => s.id === selectedStationId) || stList[0];
+      if (activeStation && !selectedStationId) {
+        setSelectedStationId(activeStation.id);
+      }
 
-  const [recentDips, setRecentDips] = useState<Reading[]>([
-    {
-      id: 'dip-1',
-      timestamp: 'Today, 06:15 AM IST',
-      tankName: 'Tank 1 (Main Diesel)',
-      dipMm: 410,
-      stockLiters: 4200,
-      type: 'Opening',
-      recordedBy: 'Ramesh Sharma (Self)',
-      status: 'Synced',
-    },
-    {
-      id: 'dip-2',
-      timestamp: 'Today, 06:15 AM IST',
-      tankName: 'Tank 2 (Regular Petrol)',
-      dipMm: 820,
-      stockLiters: 8550,
-      type: 'Opening',
-      recordedBy: 'Ramesh Sharma (Self)',
-      status: 'Synced',
-    },
-    {
-      id: 'dip-3',
-      timestamp: 'Yesterday, 10:00 PM IST',
-      tankName: 'Tank 1 (Main Diesel)',
-      dipMm: 440,
-      stockLiters: 4500,
-      type: 'Closing',
-      recordedBy: 'Night Shift Manager',
-      status: 'Manual',
-    },
-  ]);
+      const mappedOrders = (ordersRes || [])
+        .filter((o) => !activeStation || o.stationId === activeStation.id)
+        .map(mapRefillOrderToFrontend);
+      setMyOrders(mappedOrders);
 
-  const handleRecordDip = (values: any) => {
-    const newRecord: Reading = {
-      id: `dip-${Date.now()}`,
-      timestamp: 'Just now',
-      tankName: values.tankName,
-      dipMm: values.dipMm,
-      stockLiters: values.stockLiters,
-      type: values.dipType,
-      recordedBy: 'Ramesh Sharma (Self)',
-      status: 'Manual',
+      if (activeStation && activeStation.tanks?.length) {
+        const histories = await Promise.all(
+          activeStation.tanks.map(async (t) => {
+            try {
+              const hist = await retailerService.getSensorHistory(activeStation.id, t.id);
+              return { tank: t, hist };
+            } catch {
+              return { tank: t, hist: [] as TankSensorReadingResponse[] };
+            }
+          })
+        );
+
+        const latestMap: Record<string, TankSensorReadingResponse> = {};
+        const dipRows: DipRow[] = [];
+        histories.forEach(({ tank, hist }) => {
+          if (hist.length > 0) {
+            latestMap[tank.id] = hist[0];
+          }
+          hist.slice(0, 4).forEach((r) => {
+            const cap = Number(tank.capacityLiters || 20000);
+            const vol = Number(r.measuredVolumeLiters || 0);
+            dipRows.push({
+              id: r.id,
+              timestamp: formatRelativeTime(r.recordedAt),
+              tankName: r.tankName || tank.tankName,
+              dipMm: Math.round((vol / Math.max(cap, 1)) * 2000),
+              stockLiters: Math.round(vol),
+              type: r.sensorSource === 'ATG_SENSOR' ? 'Sensor' : 'Manual',
+              recordedBy: r.sensorSource || 'ATG_SENSOR',
+              status: r.sensorSource === 'ATG_SENSOR' ? 'Synced' : 'Manual',
+            });
+          });
+        });
+
+        setSensorLatestByTank(latestMap);
+        setRecentDips(dipRows.slice(0, 10));
+      } else {
+        setRecentDips([]);
+      }
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load station dashboard'));
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedStationId]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadStationData(true));
+  }, [loadStationData]);
+
+  const activeStation = stations.find((s) => s.id === selectedStationId) || stations[0];
+
+  const sensorTankData: TankCardView[] = (activeStation?.tanks || []).map((t: FuelTankResponse) => {
+    const palette = getTankPalette(t.fuelType);
+    const latest = sensorLatestByTank[t.id];
+    const cap = Number(t.capacityLiters || 20000);
+    const cur = Number(t.currentVolumeLiters || 0);
+    const daily = Number(t.avgDailySalesLiters || 0);
+    const ullage = Number(t.freeUllageLiters ?? Math.max(0, cap - cur));
+    const status: TankCardView['status'] =
+      t.riskStatus === 'AT_RISK'
+        ? 'Critical'
+        : t.riskStatus === 'ORDER_SOON'
+          ? 'Order Soon'
+          : 'Optimal';
+
+    return {
+      id: t.id,
+      name: t.tankName,
+      fuelCode: palette.fuelCode,
+      fuelType: mapFuelTypeLabel(t.fuelType),
+      capacityLiters: cap,
+      currentLiters: cur,
+      safeMinLiters: Number(t.minSafeBufferLiters || 0),
+      percentage: Math.round(Number(t.fillPercentage || 0)),
+      daysRemaining: Number(t.daysLeft || 0),
+      dailyConsumption: daily,
+      hourlyBurnRate: daily / 24,
+      sensorId: t.probeCode || 'ATG-PROBE',
+      sensorModel: 'Magnetostrictive Probe Mk IV',
+      probeLevelMm: Math.round((cur / Math.max(cap, 1)) * 2000),
+      ullageLiters: Math.round(ullage),
+      waterMm: Number(latest?.waterLevelMm ?? 0),
+      temperatureC: Number(latest?.temperatureCelsius ?? 28.2),
+      lastSync: t.lastDipSyncAt ? formatRelativeTime(t.lastDipSyncAt) : 'Synced',
+      recommendedOrderLiters: Math.max(4000, Math.floor(ullage / 4000) * 4000),
+      color: palette.color,
+      gradient: palette.gradient,
+      status,
     };
-    setRecentDips([newRecord, ...recentDips]);
-    message.success('Stick dip logged! AI depletion forecast updated.');
-    setIsDipModalOpen(false);
-    dipForm.resetFields();
+  });
+
+  const criticalTank = sensorTankData.find((t) => t.status === 'Critical') ||
+    sensorTankData.slice().sort((a, b) => a.daysRemaining - b.daysRemaining)[0];
+
+  const handleRefreshSensors = async () => {
+    setIsSyncingSensors(true);
+    try {
+      await loadStationData(false);
+      message.success('IoT ATG Sensor Probes re-polled from backend.');
+    } finally {
+      setIsSyncingSensors(false);
+    }
   };
 
-  const handleRequestRefill = (values: any) => {
-    message.success(`Refill order requested for ${values.quantity} L of ${values.fuelType}! Sent to Krishna Fuels dispatch desk.`);
-    setIsOrderModalOpen(false);
-    orderForm.resetFields();
+  const handleRecordDip = async (values: { tankId: string; stockLiters: number; avgDailySalesLiters?: number }) => {
+    setSubmittingDip(true);
+    try {
+      await retailerService.recordDipReading(values.tankId, values.stockLiters, values.avgDailySalesLiters);
+      message.success('Stick dip logged! AI depletion forecast updated.');
+      setIsDipModalOpen(false);
+      dipForm.resetFields();
+      await loadStationData(false);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to log dip reading'));
+    } finally {
+      setSubmittingDip(false);
+    }
+  };
+
+  const handleRequestRefill = async (values: { fuelType: string; quantity: number; tankId?: string; urgency?: string }) => {
+    if (!activeStation) return;
+    setSubmittingOrder(true);
+    try {
+      const apiFuel = mapFuelTypeToApi(values.fuelType);
+      const matchingTank = activeStation.tanks?.find((t) => t.fuelType === apiFuel);
+      await retailerService.requestRefill({
+        stationId: activeStation.id,
+        tankId: values.tankId || matchingTank?.id,
+        fuelType: apiFuel,
+        requestedQuantityLiters: values.quantity,
+        urgency: mapUrgencyToApi(values.urgency || 'Critical'),
+      });
+      message.success(`Refill order requested for ${values.quantity.toLocaleString('en-IN')} L of ${values.fuelType}!`);
+      setIsOrderModalOpen(false);
+      orderForm.resetFields();
+      await loadStationData(false);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to submit refill request'));
+    } finally {
+      setSubmittingOrder(false);
+    }
   };
 
   const dipColumns = [
@@ -252,10 +325,10 @@ export const DealerStationPage: React.FC = () => {
       render: (v: number) => <strong>{v.toLocaleString('en-IN')} L</strong>,
     },
     {
-      title: 'Session',
+      title: 'Source',
       dataIndex: 'type',
       key: 'type',
-      render: (type: string) => <Tag color={type === 'Opening' ? 'blue' : 'purple'}>{type} Dip</Tag>,
+      render: (type: string) => <Tag color={type === 'Sensor' ? 'blue' : 'purple'}>{type}</Tag>,
     },
     {
       title: 'Status',
@@ -266,6 +339,14 @@ export const DealerStationPage: React.FC = () => {
       ),
     },
   ];
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
 
   return (
     <div style={{ paddingBottom: 40, display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -285,31 +366,43 @@ export const DealerStationPage: React.FC = () => {
         }}
       >
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, color: 'var(--text-primary)', fontSize: 22, fontWeight: 800 }}>
-              {myPump.name}
+              {activeStation?.name || 'Station Dashboard'}
             </h2>
-            <Tag color="green">Station Live (Auto-Sync)</Tag>
-            <Tag color="blue">{myPump.code}</Tag>
+            <Tag color="green">{activeStation?.connectionStatus || 'LIVE'}</Tag>
+            {activeStation?.stationCode && <Tag color="blue">{activeStation.stationCode}</Tag>}
+            {stations.length > 1 && (
+              <Select
+                size="small"
+                value={activeStation?.id}
+                onChange={(val) => setSelectedStationId(val)}
+                style={{ minWidth: 180 }}
+                options={stations.map((s) => ({ value: s.id, label: s.name }))}
+              />
+            )}
           </div>
-          <div style={{ display: 'flex', gap: 16, marginTop: 6, fontSize: 12.5, color: 'var(--text-secondary)' }}>
-            <span>
-              <MapPin size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-              {myPump.area}, {myPump.city} ({myPump.state})
-            </span>
-            <span>•</span>
-            <span>Supply Depot: <strong>{myPump.depot}</strong> (Lead time: {myPump.leadTimeDays}d)</span>
-            <span>•</span>
-            <span>Retailer: <strong>{myPump.dealerName}</strong> ({myPump.dealerPhone})</span>
-          </div>
+          {activeStation && (
+            <div style={{ display: 'flex', gap: 16, marginTop: 6, fontSize: 12.5, color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+              <span>
+                <MapPin size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                {activeStation.address}, {activeStation.city} ({activeStation.state})
+              </span>
+              <span>•</span>
+              <span>Supply Depot: <strong>{activeStation.depotName}</strong> (Lead time: {activeStation.deliveryLeadDays}d)</span>
+              <span>•</span>
+              <span>Retailer: <strong>{activeStation.retailerName}</strong> ({activeStation.retailerPhone})</span>
+            </div>
+          )}
         </div>
 
-        <Space>
+        <Space wrap>
           <Button
             type="primary"
             icon={<Droplet size={15} />}
             onClick={() => setIsDipModalOpen(true)}
             style={{ background: '#2563EB', fontWeight: 600 }}
+            disabled={!sensorTankData.length}
           >
             Record Dip Reading
           </Button>
@@ -318,62 +411,66 @@ export const DealerStationPage: React.FC = () => {
             icon={<Truck size={15} />}
             onClick={() => setIsOrderModalOpen(true)}
             style={{ fontWeight: 600 }}
+            disabled={!activeStation}
           >
             Order Refill
           </Button>
           <Button
             icon={<MessageSquare size={15} style={{ color: '#25D366' }} />}
-            onClick={() => message.info('Opening WhatsApp chat with Krishna Fuels dispatcher (+91 98480 12345)...')}
+            onClick={() => message.info(`Opening WhatsApp chat for ${activeStation?.depotName || 'depot'}...`)}
           >
             WhatsApp Depot
           </Button>
         </Space>
       </div>
 
-      {/* Critical Stock Warning Banner (if any tank < 3 days) */}
-      <Alert
-        message={
-          <Space>
-            <AlertTriangle style={{ color: '#EF4444' }} size={16} />
-            <strong style={{ color: 'var(--text-primary)' }}>
-              Critical Low Stock Alert: Tank 1 (Main Diesel) requires refill!
-            </strong>
-          </Space>
-        }
-        description={
-          <div style={{ color: 'var(--text-secondary)', marginTop: 4 }}>
-            Current stock is <strong>4,200 L</strong> (21% capacity). At average consumption of 2,000 L/day, this tank will breach safe minimum (3,000 L) within <strong>14 hours</strong> and run completely dry in <strong>2.1 days</strong>.
-          </div>
-        }
-        type="error"
-        showIcon={false}
-        action={
-          <Space>
-            <Button
-              type="default"
-              icon={<Sparkles size={13} color="#A855F7" />}
-              onClick={() => navigate('/dealer/forecast')}
-              style={{ fontWeight: 600, fontSize: 12, borderRadius: 6 }}
-            >
-              AI Run-Dry Predictor
-            </Button>
-            <Button
-              type="primary"
-              danger
-              size="small"
-              onClick={() => setIsOrderModalOpen(true)}
-              style={{ fontWeight: 600, borderRadius: 6 }}
-            >
-              Refill 12,000 L Now
-            </Button>
-          </Space>
-        }
-        style={{
-          borderRadius: 10,
-          border: '1px solid rgba(239,68,68,0.3)',
-          background: 'rgba(239,68,68,0.08)',
-        }}
-      />
+      {/* Critical Stock Warning Banner */}
+      {(alerts.length > 0 || (criticalTank && criticalTank.status === 'Critical')) && (
+        <Alert
+          message={
+            <Space>
+              <AlertTriangle style={{ color: '#EF4444' }} size={16} />
+              <strong style={{ color: 'var(--text-primary)' }}>
+                {alerts[0]?.title || `Critical Low Stock Alert: ${criticalTank?.name} requires refill!`}
+              </strong>
+            </Space>
+          }
+          description={
+            <div style={{ color: 'var(--text-secondary)', marginTop: 4 }}>
+              {alerts[0]?.message ||
+                `Current stock is ${criticalTank?.currentLiters.toLocaleString('en-IN')} L (${criticalTank?.percentage}% capacity). Estimated ${criticalTank?.daysRemaining.toFixed(1)} days remaining.`}
+            </div>
+          }
+          type="error"
+          showIcon={false}
+          action={
+            <Space>
+              <Button
+                type="default"
+                icon={<Sparkles size={13} color="#A855F7" />}
+                onClick={() => navigate('/dealer/forecast')}
+                style={{ fontWeight: 600, fontSize: 12, borderRadius: 6 }}
+              >
+                AI Run-Dry Predictor
+              </Button>
+              <Button
+                type="primary"
+                danger
+                size="small"
+                onClick={() => setIsOrderModalOpen(true)}
+                style={{ fontWeight: 600, borderRadius: 6 }}
+              >
+                Refill {(criticalTank?.recommendedOrderLiters || 12000).toLocaleString('en-IN')} L Now
+              </Button>
+            </Space>
+          }
+          style={{
+            borderRadius: 10,
+            border: '1px solid rgba(239,68,68,0.3)',
+            background: 'rgba(239,68,68,0.08)',
+          }}
+        />
+      )}
 
       {/* Smart IoT Sensor Telemetry & Underground Tanks Center */}
       <div>
@@ -397,7 +494,7 @@ export const DealerStationPage: React.FC = () => {
               </Tag>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-              Automatic Tank Gauging (ATG) magnetostrictive probes reading height, ullage, volume &amp; water ingress every 30s.
+              Automatic Tank Gauging (ATG) magnetostrictive probes reading height, ullage, volume &amp; water ingress.
             </div>
           </div>
 
@@ -415,6 +512,7 @@ export const DealerStationPage: React.FC = () => {
               size="small"
               icon={<RefreshCw size={12} className={isSyncingSensors ? 'animate-spin' : ''} />}
               onClick={handleRefreshSensors}
+              loading={isSyncingSensors}
               style={{ fontWeight: 600, fontSize: 12 }}
             >
               Sync Telemetry
@@ -427,7 +525,7 @@ export const DealerStationPage: React.FC = () => {
             const isCritical = tank.status === 'Critical';
             const isWarning = tank.status === 'Order Soon';
             const badgeColor = isCritical ? 'error' : isWarning ? 'warning' : 'success';
-            const safeMinPct = (tank.safeMinLiters / tank.capacityLiters) * 100;
+            const safeMinPct = (tank.safeMinLiters / Math.max(tank.capacityLiters, 1)) * 100;
 
             return (
               <Col xs={24} sm={12} xl={6} key={tank.id}>
@@ -444,7 +542,6 @@ export const DealerStationPage: React.FC = () => {
                     height: '100%',
                   }}
                 >
-                  {/* Tank Header with Probe ID and Status */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 }}>
                     <div>
                       <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1.2 }}>
@@ -466,7 +563,6 @@ export const DealerStationPage: React.FC = () => {
                     </Tag>
                   </div>
 
-                  {/* Visual Underground Tank Cross-Section with Probe Rod */}
                   <div
                     style={{
                       position: 'relative',
@@ -479,7 +575,6 @@ export const DealerStationPage: React.FC = () => {
                       boxShadow: 'inset 0 2px 8px rgba(0,0,0,0.6)',
                     }}
                   >
-                    {/* Top Manhole Collar & Sensor Transmitter Box */}
                     <div
                       style={{
                         position: 'absolute',
@@ -504,7 +599,6 @@ export const DealerStationPage: React.FC = () => {
                       <span style={{ fontSize: 7, fontWeight: 700, color: '#94A3B8', letterSpacing: 0.5 }}>ATG</span>
                     </div>
 
-                    {/* Vertical Stainless Steel Probe Rod */}
                     <div
                       style={{
                         position: 'absolute',
@@ -519,7 +613,6 @@ export const DealerStationPage: React.FC = () => {
                       }}
                     />
 
-                    {/* Ullage Air Space Readout (Top Chamber) */}
                     <div
                       style={{
                         position: 'absolute',
@@ -535,24 +628,22 @@ export const DealerStationPage: React.FC = () => {
                       }}
                     >
                       <span>Free Ullage:</span>
-                      <strong style={{ color: '#F8FAFC' }}>+{tank.ullageLiters.toLocaleString()} L</strong>
+                      <strong style={{ color: '#F8FAFC' }}>+{tank.ullageLiters.toLocaleString('en-IN')} L</strong>
                     </div>
 
-                    {/* Liquid Fuel Fill Layer */}
                     <div
                       style={{
                         position: 'absolute',
                         bottom: 0,
                         left: 0,
                         right: 0,
-                        height: `${tank.percentage}%`,
+                        height: `${Math.min(100, Math.max(0, tank.percentage))}%`,
                         background: tank.gradient,
                         transition: 'height 0.8s cubic-bezier(0.4, 0, 0.2, 1)',
                         zIndex: 2,
                         boxShadow: `0 -2px 10px ${tank.color}66`,
                       }}
                     >
-                      {/* Fluid Surface Meniscus Wave Highlight */}
                       <div
                         style={{
                           position: 'absolute',
@@ -566,7 +657,6 @@ export const DealerStationPage: React.FC = () => {
                       />
                     </div>
 
-                    {/* Safe Minimum Buffer Threshold Line */}
                     <div
                       style={{
                         position: 'absolute',
@@ -595,7 +685,6 @@ export const DealerStationPage: React.FC = () => {
                       </span>
                     </div>
 
-                    {/* Centered Liquid Volume & Depth Readout */}
                     <div
                       style={{
                         position: 'absolute',
@@ -609,14 +698,13 @@ export const DealerStationPage: React.FC = () => {
                       }}
                     >
                       <div style={{ fontSize: 16, fontWeight: 900, letterSpacing: -0.2 }}>
-                        {tank.currentLiters.toLocaleString()} L
+                        {tank.currentLiters.toLocaleString('en-IN')} L
                       </div>
                       <div style={{ fontSize: 10, fontWeight: 600, color: 'rgba(255,255,255,0.9)' }}>
                         {tank.percentage}% • {tank.probeLevelMm} mm dip
                       </div>
                     </div>
 
-                    {/* Bottom Water Ingress Sensor Probe */}
                     <div
                       style={{
                         position: 'absolute',
@@ -634,7 +722,6 @@ export const DealerStationPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 4-Metric IoT Sensor Telemetry Grid */}
                   <div
                     style={{
                       display: 'grid',
@@ -658,7 +745,7 @@ export const DealerStationPage: React.FC = () => {
                     <div style={{ textAlign: 'right' }}>
                       <span>Refill Space:</span>
                       <div style={{ fontWeight: 700, color: '#10B981', fontSize: 12 }}>
-                        +{tank.ullageLiters.toLocaleString()} <span style={{ fontSize: 10, fontWeight: 500 }}>L</span>
+                        +{tank.ullageLiters.toLocaleString('en-IN')} <span style={{ fontSize: 10, fontWeight: 500 }}>L</span>
                       </div>
                     </div>
 
@@ -672,12 +759,11 @@ export const DealerStationPage: React.FC = () => {
                     <div style={{ textAlign: 'right' }}>
                       <span>Daily Outflow:</span>
                       <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                        {tank.dailyConsumption.toLocaleString()} L/d
+                        {tank.dailyConsumption.toLocaleString('en-IN')} L/d
                       </div>
                     </div>
                   </div>
 
-                  {/* Calibration Mode Display (When Toggle Active) */}
                   {telemetryViewMode === 'calibration' && (
                     <div
                       style={{
@@ -691,7 +777,7 @@ export const DealerStationPage: React.FC = () => {
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-primary)' }}>
                         <span>Physical Stick Dip:</span>
-                        <strong>{tank.lastManualDipMm} mm ({tank.lastManualDipLiters} L)</strong>
+                        <strong>{tank.probeLevelMm} mm ({tank.currentLiters.toLocaleString('en-IN')} L)</strong>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', color: '#10B981', marginTop: 2, fontWeight: 600 }}>
                         <span>Variance:</span>
@@ -700,7 +786,6 @@ export const DealerStationPage: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Live Sensor Diagnostics Strip */}
                   <div
                     style={{
                       display: 'flex',
@@ -715,13 +800,12 @@ export const DealerStationPage: React.FC = () => {
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                       <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#10B981' }} />
-                      Signal: {tank.sensorSignalPct}%
+                      ATG Live
                     </span>
-                    <span>Temp: {tank.temperatureC}°C</span>
+                    <span>Temp: {tank.temperatureC.toFixed(1)}°C</span>
                     <span>{tank.lastSync}</span>
                   </div>
 
-                  {/* Action Recommendation Banner */}
                   <div style={{ marginTop: 'auto' }}>
                     {isCritical ? (
                       <div
@@ -737,10 +821,10 @@ export const DealerStationPage: React.FC = () => {
                       >
                         <div>
                           <div style={{ fontSize: 11, color: '#EF4444', fontWeight: 700 }}>
-                            Dry in {tank.daysRemaining} days!
+                            Dry in {tank.daysRemaining.toFixed(1)} days!
                           </div>
                           <div style={{ fontSize: 9.5, color: 'var(--text-secondary)' }}>
-                            Take {tank.recommendedOrderLiters.toLocaleString()} L refill
+                            Take {tank.recommendedOrderLiters.toLocaleString('en-IN')} L refill
                           </div>
                         </div>
                         <Button
@@ -767,10 +851,10 @@ export const DealerStationPage: React.FC = () => {
                       >
                         <div>
                           <div style={{ fontSize: 11, color: '#F59E0B', fontWeight: 600 }}>
-                            Order in {tank.daysRemaining} days
+                            Order in {tank.daysRemaining.toFixed(1)} days
                           </div>
                           <div style={{ fontSize: 9.5, color: 'var(--text-secondary)' }}>
-                            Ullage accepts 4k L
+                            Ullage accepts {tank.recommendedOrderLiters.toLocaleString('en-IN')} L
                           </div>
                         </div>
                         <Button
@@ -809,16 +893,15 @@ export const DealerStationPage: React.FC = () => {
       </div>
 
       <Row gutter={[20, 20]}>
-        {/* Left Column: Recent Dip History (14 cols) */}
         <Col xs={24} lg={14}>
           <Card
             title={
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Space>
                   <Droplet size={16} style={{ color: '#2563EB' }} />
-                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Station Stick Dip History</span>
+                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Station Sensor &amp; Dip History</span>
                 </Space>
-                <Button size="small" onClick={() => setIsDipModalOpen(true)}>
+                <Button size="small" onClick={() => setIsDipModalOpen(true)} disabled={!sensorTankData.length}>
                   + Log Dip
                 </Button>
               </div>
@@ -839,7 +922,6 @@ export const DealerStationPage: React.FC = () => {
           </Card>
         </Col>
 
-        {/* Right Column: Active Tanker Refill Orders (10 cols) */}
         <Col xs={24} lg={10}>
           <Card
             title={
@@ -856,10 +938,10 @@ export const DealerStationPage: React.FC = () => {
           >
             {myOrders.length === 0 ? (
               <div style={{ padding: '30px 10px', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                No active orders for this station.
+                No orders yet for this station.
               </div>
             ) : (
-              myOrders.map((ord) => (
+              myOrders.slice(0, 4).map((ord) => (
                 <div
                   key={ord.id}
                   style={{
@@ -872,40 +954,39 @@ export const DealerStationPage: React.FC = () => {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
                     <strong style={{ color: 'var(--primary-color)' }}>{ord.orderNumber}</strong>
-                    <Tag color="processing">In Transit</Tag>
+                    <Tag color={ord.stage === 'delivered' ? 'success' : 'processing'}>
+                      {ord.stage.replace(/_/g, ' ').toUpperCase()}
+                    </Tag>
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
                     {ord.quantityLiters.toLocaleString('en-IN')} L of {ord.fuelType}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-                    Depot: {ord.depot}
+                    Scheduled: {ord.suggestedDate}
                   </div>
 
-                  {/* Driver & Truck Pill */}
-                  <div
-                    style={{
-                      background: 'rgba(37,99,235,0.08)',
-                      borderRadius: 8,
-                      padding: '8px 10px',
-                      marginTop: 10,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      fontSize: 12,
-                    }}
-                  >
-                    <div>
-                      <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Tanker AP16 TX 2690</div>
-                      <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>Driver: K. Appa Rao (+91 98481 12345)</div>
-                    </div>
-                    <Button
-                      size="small"
-                      type="primary"
-                      onClick={() => message.info('Live GPS: Tanker is at Mangalagiri Bypass (18 km away). ETA 42 mins.')}
+                  {ord.truckNumber && (
+                    <div
+                      style={{
+                        background: 'rgba(37,99,235,0.08)',
+                        borderRadius: 8,
+                        padding: '8px 10px',
+                        marginTop: 10,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: 12,
+                      }}
                     >
-                      Track GPS
-                    </Button>
-                  </div>
+                      <div>
+                        <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Tanker {ord.truckNumber}</div>
+                        <div style={{ color: 'var(--text-secondary)', fontSize: 11 }}>{ord.estimatedDelivery || 'Allocated'}</div>
+                      </div>
+                      <Button size="small" type="primary" onClick={() => navigate('/dealer/orders')}>
+                        View Orders
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -921,38 +1002,36 @@ export const DealerStationPage: React.FC = () => {
         footer={null}
       >
         <Form form={dipForm} layout="vertical" onFinish={handleRecordDip} style={{ marginTop: 16 }}>
-          <Form.Item label="Tank Selection" name="tankName" initialValue="Tank 1 (Main Diesel)" rules={[{ required: true }]}>
-            <Select>
-              <Select.Option value="Tank 1 (Main Diesel)">Tank 1 (Main Diesel)</Select.Option>
-              <Select.Option value="Tank 2 (Regular Petrol)">Tank 2 (Regular Petrol)</Select.Option>
-              <Select.Option value="Tank 3 (Speed Premium)">Tank 3 (Speed Premium)</Select.Option>
-              <Select.Option value="Tank 4 (DEF / AdBlue)">Tank 4 (DEF / AdBlue)</Select.Option>
-            </Select>
+          <Form.Item
+            label="Tank Selection"
+            name="tankId"
+            initialValue={sensorTankData[0]?.id}
+            rules={[{ required: true }]}
+          >
+            <Select
+              options={sensorTankData.map((t) => ({
+                value: t.id,
+                label: `${t.name} (${t.currentLiters.toLocaleString('en-IN')} L)`,
+              }))}
+            />
           </Form.Item>
 
           <Row gutter={16}>
             <Col span={12}>
-              <Form.Item label="Stick Dip (mm)" name="dipMm" rules={[{ required: true }]}>
-                <InputNumber min={0} max={2500} style={{ width: '100%' }} placeholder="e.g. 410" />
+              <Form.Item label="Measured Litres (L)" name="stockLiters" rules={[{ required: true }]}>
+                <InputNumber min={0} max={60000} style={{ width: '100%' }} placeholder="e.g. 4200" />
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item label="Calculated Litres (L)" name="stockLiters" rules={[{ required: true }]}>
-                <InputNumber min={0} max={30000} style={{ width: '100%' }} placeholder="e.g. 4200" />
+              <Form.Item label="Avg Daily Sales (L/day, optional)" name="avgDailySalesLiters">
+                <InputNumber min={0} max={20000} style={{ width: '100%' }} placeholder="Optional override" />
               </Form.Item>
             </Col>
           </Row>
 
-          <Form.Item label="Reading Session" name="dipType" initialValue="Opening">
-            <Select>
-              <Select.Option value="Opening">Morning 06:00 AM (Opening Stock)</Select.Option>
-              <Select.Option value="Closing">Night 10:00 PM (Closing Stock)</Select.Option>
-            </Select>
-          </Form.Item>
-
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, marginTop: 20 }}>
             <Button onClick={() => setIsDipModalOpen(false)}>Cancel</Button>
-            <Button type="primary" htmlType="submit">
+            <Button type="primary" htmlType="submit" loading={submittingDip}>
               Save Dip Reading
             </Button>
           </div>
@@ -967,12 +1046,18 @@ export const DealerStationPage: React.FC = () => {
         footer={null}
       >
         <Form form={orderForm} layout="vertical" onFinish={handleRequestRefill} style={{ marginTop: 16 }}>
-          <Form.Item label="Fuel Type" name="fuelType" initialValue="Diesel" rules={[{ required: true }]}>
+          <Form.Item
+            label="Fuel Type"
+            name="fuelType"
+            initialValue={sensorTankData[0]?.fuelType || 'Diesel'}
+            rules={[{ required: true }]}
+          >
             <Select>
-              <Select.Option value="Diesel">Diesel (HSD) - 2.1 days remaining (Critical)</Select.Option>
-              <Select.Option value="Petrol">Regular Petrol (MS) - 4.9 days remaining</Select.Option>
-              <Select.Option value="Speed Premium">Speed Premium (XP95) - 18 days remaining</Select.Option>
-              <Select.Option value="DEF">DEF / AdBlue (Automotive Urea) - 15.4 days remaining</Select.Option>
+              {sensorTankData.map((t) => (
+                <Select.Option key={t.id} value={t.fuelType}>
+                  {t.name} — {t.daysRemaining.toFixed(1)}d left
+                </Select.Option>
+              ))}
             </Select>
           </Form.Item>
 
@@ -991,8 +1076,18 @@ export const DealerStationPage: React.FC = () => {
             </Select>
           </Form.Item>
 
+          <Form.Item label="Urgency" name="urgency" initialValue="Critical">
+            <Select
+              options={[
+                { value: 'Critical', label: 'Critical (< 2 Days)' },
+                { value: 'Warning', label: 'Warning (Low Buffer)' },
+                { value: 'Routine', label: 'Routine (Scheduled)' },
+              ]}
+            />
+          </Form.Item>
+
           <Alert
-            message="Auto-dispatch note: Order request will be immediately routed to Krishna Fuels depot gantry with priority lead time (2 days)."
+            message={`Order request will be routed to ${activeStation?.depotName || 'your supply depot'} (lead time: ${activeStation?.deliveryLeadDays || 2} days).`}
             type="info"
             showIcon
             style={{ marginBottom: 16 }}
@@ -1000,7 +1095,7 @@ export const DealerStationPage: React.FC = () => {
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
             <Button onClick={() => setIsOrderModalOpen(false)}>Cancel</Button>
-            <Button type="primary" htmlType="submit">
+            <Button type="primary" htmlType="submit" loading={submittingOrder}>
               Submit Refill Request
             </Button>
           </div>

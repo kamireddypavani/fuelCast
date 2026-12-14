@@ -1,5 +1,5 @@
 // src/pages/dealer/DealerComplaintsPage.tsx
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import {
   Typography,
   Button,
@@ -13,6 +13,7 @@ import {
   Space,
   message,
   Badge,
+  Spin,
 } from 'antd';
 import {
   ExclamationCircleOutlined,
@@ -28,27 +29,59 @@ import {
   InfoCircleOutlined,
 } from '@ant-design/icons';
 import { useAppSelector } from '../../redux/hooks';
-import { MOCK_COMPLAINTS, MOCK_ORDERS } from '../../mock/fuelcastData';
+import { retailerService } from '../../services/retailerService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import {
+  mapDisputeCategoryToApi,
+  mapDisputeToComplaint,
+  mapUrgencyToApi,
+} from '../../services/mappers';
+import type { RefillOrderResponse, StationResponse } from '../../types/api';
 import type { DealerComplaint, ComplaintCategory } from '../../types/fuelcast';
 
 const { Title, Text } = Typography;
 
 export const DealerComplaintsPage: React.FC = () => {
   const isDark = useAppSelector((state) => state.theme.mode === 'dark');
-  const [complaints, setComplaints] = useState<DealerComplaint[]>(MOCK_COMPLAINTS);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [complaints, setComplaints] = useState<DealerComplaint[]>([]);
+  const [stations, setStations] = useState<StationResponse[]>([]);
+  const [orders, setOrders] = useState<RefillOrderResponse[]>([]);
+  const [totalCredits, setTotalCredits] = useState(0);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [statusTab, setStatusTab] = useState<'all' | 'pending' | 'resolved'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [form] = Form.useForm();
 
-  // Metrics
+  const loadDisputes = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [disputeDash, stationList, orderList] = await Promise.all([
+        retailerService.getMyDisputes(),
+        retailerService.getStations(),
+        retailerService.getMyRefillOrders(),
+      ]);
+      setComplaints((disputeDash.tickets || []).map(mapDisputeToComplaint));
+      setTotalCredits(Number(disputeDash.creditsCompensatedTotal || 0));
+      setStations(stationList);
+      setOrders(orderList);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load disputes'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadDisputes());
+  }, [loadDisputes]);
+
   const totalCount = complaints.length;
   const pendingCount = complaints.filter((c) => c.status === 'open' || c.status === 'investigating').length;
   const resolvedCount = complaints.filter((c) => c.status === 'resolved').length;
-  const totalCredits = complaints.reduce((sum, c) => sum + (c.creditNoteAmount || 0), 0);
 
-  // Filtered complaints
   const filteredComplaints = useMemo(() => {
     return complaints.filter((ticket) => {
       if (statusTab === 'pending' && ticket.status === 'resolved') return false;
@@ -64,42 +97,43 @@ export const DealerComplaintsPage: React.FC = () => {
           ticket.driverName.toLowerCase().includes(q);
         if (!matches) return false;
       }
-
       return true;
     });
   }, [complaints, statusTab, categoryFilter, searchQuery]);
 
-  const handleCreateComplaint = (values: {
-    orderNumber: string;
+  const handleCreateComplaint = async (values: {
+    refillOrderId?: string;
     category: ComplaintCategory;
     severity: 'Critical' | 'High' | 'Medium';
     dealerMessage: string;
     expectedResolution: string;
   }) => {
-    const matchedOrder = MOCK_ORDERS.find((o) => o.orderNumber === values.orderNumber);
-    const newComplaint: DealerComplaint = {
-      id: `tkt-${Date.now()}`,
-      ticketNumber: `TKT-2026-${Math.floor(100 + Math.random() * 900)}`,
-      orderNumber: values.orderNumber,
-      pumpId: 'pump-1',
-      pumpName: 'Sharma Fuels',
-      dealerName: 'Ramesh Sharma',
-      dealerPhone: '+91 98765 43210',
-      truckNumber: matchedOrder?.truckNumber || 'AP16 TX 2690',
-      driverName: matchedOrder?.driverName || 'K. Subba Rao',
-      driverPhone: matchedOrder?.driverPhone || '+91 96491 11223',
-      category: values.category,
-      severity: values.severity,
-      dealerMessage: values.dealerMessage,
-      expectedResolution: values.expectedResolution,
-      createdAt: 'Just now',
-      status: 'open',
-    };
+    const matchedOrder = orders.find((o) => o.id === values.refillOrderId);
+    const stationId = matchedOrder?.stationId || stations[0]?.id;
+    if (!stationId) {
+      message.error('No station found for your account.');
+      return;
+    }
 
-    setComplaints([newComplaint, ...complaints]);
-    message.success(`Dispute ${newComplaint.ticketNumber} submitted to Krishna Petroleum Logistics!`);
-    setIsModalOpen(false);
-    form.resetFields();
+    setSubmitting(true);
+    try {
+      const created = await retailerService.raiseDispute({
+        stationId,
+        refillOrderId: matchedOrder?.id,
+        category: mapDisputeCategoryToApi(values.category),
+        severity: mapUrgencyToApi(values.severity === 'Medium' ? 'Routine' : values.severity),
+        description: values.dealerMessage,
+        retailerRequestedAction: values.expectedResolution,
+      });
+      message.success(`Dispute ${created.ticketCode} submitted to distributor!`);
+      setIsModalOpen(false);
+      form.resetFields();
+      await loadDisputes();
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to raise dispute'));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const getCategoryInfo = (cat: ComplaintCategory) => {
@@ -127,7 +161,7 @@ export const DealerComplaintsPage: React.FC = () => {
         };
       case 'seal_quality':
         return {
-          label: 'Broken Seal',
+          label: 'Quality / Broken Seal',
           color: isDark ? '#FB923C' : '#EA580C',
           bg: isDark ? 'rgba(234, 88, 12, 0.2)' : '#FFEDD5',
           icon: <FileProtectOutlined />,
@@ -142,9 +176,17 @@ export const DealerComplaintsPage: React.FC = () => {
     }
   };
 
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
+
   return (
     <div style={{ padding: '20px 24px', maxWidth: 1280, margin: '0 auto' }}>
-      {/* 1. Header */}
+      {/* Header */}
       <div
         style={{
           display: 'flex',
@@ -165,7 +207,7 @@ export const DealerComplaintsPage: React.FC = () => {
               color: isDark ? '#F8FAFC' : '#0F172A',
             }}
           >
-            Delivery Disputes & Concerns
+            Delivery Disputes &amp; Concerns
           </Title>
           <Text style={{ fontSize: 13, color: isDark ? '#94A3B8' : '#64748B' }}>
             Report delays, driver conduct, dip measurement shortages, or broken seals to your regional distributor.
@@ -199,7 +241,7 @@ export const DealerComplaintsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Theme-Adaptive Compact KPI Strip */}
+      {/* KPI Strip */}
       <Row gutter={[12, 12]} style={{ marginBottom: 20 }}>
         <Col xs={24} sm={12} md={6}>
           <div
@@ -213,7 +255,6 @@ export const DealerComplaintsPage: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              boxShadow: isDark ? '0 2px 8px rgba(0,0,0,0.3)' : '0 1px 2px rgba(0,0,0,0.03)',
             }}
           >
             <div>
@@ -224,20 +265,7 @@ export const DealerComplaintsPage: React.FC = () => {
                 {totalCount}
               </div>
             </div>
-            <div
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 8,
-                background: isDark ? 'rgba(255, 255, 255, 0.06)' : '#F1F5F9',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: isDark ? '#CBD5E1' : '#475569',
-              }}
-            >
-              <FileProtectOutlined style={{ fontSize: 20 }} />
-            </div>
+            <FileProtectOutlined style={{ fontSize: 22, color: isDark ? '#CBD5E1' : '#475569' }} />
           </div>
         </Col>
 
@@ -254,7 +282,6 @@ export const DealerComplaintsPage: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              boxShadow: isDark ? '0 2px 8px rgba(0,0,0,0.3)' : '0 1px 2px rgba(0,0,0,0.03)',
             }}
           >
             <div>
@@ -284,12 +311,11 @@ export const DealerComplaintsPage: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              boxShadow: isDark ? '0 2px 8px rgba(0,0,0,0.3)' : '0 1px 2px rgba(0,0,0,0.03)',
             }}
           >
             <div>
               <div style={{ fontSize: 12, color: isDark ? '#94A3B8' : '#64748B', fontWeight: 600 }}>
-                Resolved & Justified
+                Resolved &amp; Justified
               </div>
               <div style={{ fontSize: 24, fontWeight: 700, color: '#10B981', marginTop: 2 }}>
                 {resolvedCount}
@@ -314,7 +340,6 @@ export const DealerComplaintsPage: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              boxShadow: isDark ? '0 2px 8px rgba(0,0,0,0.3)' : '0 1px 2px rgba(0,0,0,0.03)',
             }}
           >
             <div>
@@ -325,78 +350,29 @@ export const DealerComplaintsPage: React.FC = () => {
                 ₹{totalCredits.toLocaleString('en-IN')}
               </div>
             </div>
-            <div
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 8,
-                background: isDark ? 'rgba(37, 99, 235, 0.2)' : '#EFF6FF',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: isDark ? '#60A5FA' : '#2563EB',
-              }}
-            >
-              <DollarCircleOutlined style={{ fontSize: 20 }} />
-            </div>
+            <DollarCircleOutlined style={{ fontSize: 22, color: isDark ? '#60A5FA' : '#2563EB' }} />
           </div>
         </Col>
       </Row>
 
-      {/* 3. Filter Buttons */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: 16,
-          flexWrap: 'wrap',
-          gap: 12,
-        }}
-      >
+      {/* Filter Bar */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button
-            type={statusTab === 'all' ? 'primary' : 'default'}
-            style={{
-              borderRadius: 6,
-              fontWeight: 600,
-              fontSize: 13,
-              background: statusTab !== 'all' && isDark ? 'rgba(255, 255, 255, 0.06)' : undefined,
-              borderColor: statusTab !== 'all' && isDark ? 'rgba(255, 255, 255, 0.12)' : undefined,
-              color: statusTab !== 'all' && isDark ? '#E2E8F0' : undefined,
-            }}
-            onClick={() => setStatusTab('all')}
-          >
+          <Button type={statusTab === 'all' ? 'primary' : 'default'} onClick={() => setStatusTab('all')}>
             All Disputes ({totalCount})
           </Button>
-          <Button
-            type={statusTab === 'pending' ? 'primary' : 'default'}
-            danger={statusTab === 'pending'}
-            style={{
-              borderRadius: 6,
-              fontWeight: 600,
-              fontSize: 13,
-              background: statusTab !== 'pending' && isDark ? 'rgba(255, 255, 255, 0.06)' : undefined,
-              borderColor: statusTab !== 'pending' && isDark ? 'rgba(255, 255, 255, 0.12)' : undefined,
-              color: statusTab !== 'pending' && isDark ? '#E2E8F0' : undefined,
-            }}
-            onClick={() => setStatusTab('pending')}
-          >
+          <Button type={statusTab === 'pending' ? 'primary' : 'default'} danger={statusTab === 'pending'} onClick={() => setStatusTab('pending')}>
             Under Review ({pendingCount})
           </Button>
           <Button
             type={statusTab === 'resolved' ? 'primary' : 'default'}
             style={{
-              borderRadius: 6,
-              fontWeight: 600,
-              fontSize: 13,
-              backgroundColor: statusTab === 'resolved' ? '#10B981' : isDark ? 'rgba(255, 255, 255, 0.06)' : undefined,
-              borderColor: statusTab === 'resolved' ? '#10B981' : isDark ? 'rgba(255, 255, 255, 0.12)' : undefined,
-              color: statusTab === 'resolved' ? '#FFFFFF' : isDark ? '#E2E8F0' : undefined,
+              backgroundColor: statusTab === 'resolved' ? '#10B981' : undefined,
+              borderColor: statusTab === 'resolved' ? '#10B981' : undefined,
             }}
             onClick={() => setStatusTab('resolved')}
           >
-            Resolved & Justified ({resolvedCount})
+            Resolved &amp; Justified ({resolvedCount})
           </Button>
         </div>
 
@@ -406,15 +382,15 @@ export const DealerComplaintsPage: React.FC = () => {
           style={{ width: 190 }}
           options={[
             { value: 'all', label: 'All Categories' },
-            { value: 'tanker_delay', label: '⏱️ Tanker Delays' },
-            { value: 'dip_shortage', label: '📉 Dip Shortages' },
-            { value: 'driver_conduct', label: '👨‍✈️ Driver Conduct' },
-            { value: 'seal_quality', label: '🔒 Broken Seals' },
+            { value: 'tanker_delay', label: 'Tanker Delays' },
+            { value: 'dip_shortage', label: 'Dip Shortages' },
+            { value: 'driver_conduct', label: 'Driver Conduct' },
+            { value: 'seal_quality', label: 'Quality / Broken Seals' },
           ]}
         />
       </div>
 
-      {/* 4. Dispute Cards */}
+      {/* Dispute Cards */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {filteredComplaints.length === 0 ? (
           <div
@@ -448,74 +424,22 @@ export const DealerComplaintsPage: React.FC = () => {
                     : '#FFFFFF',
                   borderRadius: 12,
                   border: isResolved
-                    ? isDark
-                      ? '1px solid rgba(255, 255, 255, 0.08)'
-                      : '1px solid #E2E8F0'
-                    : isDark
-                    ? '1px solid rgba(245, 158, 11, 0.35)'
-                    : '1px solid #FED7AA',
-                  boxShadow: isDark ? '0 4px 16px rgba(0,0,0,0.3)' : '0 1px 3px rgba(0,0,0,0.04)',
+                    ? isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid #E2E8F0'
+                    : isDark ? '1px solid rgba(245, 158, 11, 0.35)' : '1px solid #FED7AA',
                   padding: '16px 20px',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 12,
                 }}
               >
-                {/* Header row */}
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                    borderBottom: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid #F1F5F9',
-                    paddingBottom: 10,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <Tag
-                      style={{
-                        background: isDark ? 'rgba(255, 255, 255, 0.06)' : '#F8FAFC',
-                        border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid #E2E8F0',
-                        color: isDark ? '#E2E8F0' : '#334155',
-                        fontWeight: 700,
-                        fontSize: 13,
-                        margin: 0,
-                      }}
-                    >
-                      {ticket.ticketNumber}
-                    </Tag>
-                    <Tag
-                      style={{
-                        background: isDark ? 'rgba(37, 99, 235, 0.2)' : '#EFF6FF',
-                        color: isDark ? '#93C5FD' : '#1D4ED8',
-                        border: isDark ? '1px solid rgba(96, 165, 250, 0.3)' : '1px solid #BFDBFE',
-                        fontWeight: 600,
-                        margin: 0,
-                      }}
-                    >
-                      Order #{ticket.orderNumber}
-                    </Tag>
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        padding: '2px 8px',
-                        borderRadius: 6,
-                        background: cat.bg,
-                        color: cat.color,
-                        fontWeight: 600,
-                        fontSize: 12,
-                      }}
-                    >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingBottom: 10, borderBottom: '1px solid var(--border-color)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <Tag style={{ fontWeight: 700, fontSize: 13, margin: 0 }}>{ticket.ticketNumber}</Tag>
+                    <Tag color="blue" style={{ fontWeight: 600, margin: 0 }}>Order #{ticket.orderNumber}</Tag>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '2px 8px', borderRadius: 6, background: cat.bg, color: cat.color, fontWeight: 600, fontSize: 12 }}>
                       {cat.icon} {cat.label}
                     </span>
-                    <Tag
-                      color={ticket.severity === 'Critical' ? 'error' : ticket.severity === 'High' ? 'warning' : 'default'}
-                      style={{ fontWeight: 600, margin: 0 }}
-                    >
+                    <Tag color={ticket.severity === 'Critical' ? 'error' : ticket.severity === 'High' ? 'warning' : 'default'} style={{ fontWeight: 600, margin: 0 }}>
                       {ticket.severity} Priority
                     </Tag>
                   </div>
@@ -525,9 +449,7 @@ export const DealerComplaintsPage: React.FC = () => {
                   </Text>
                 </div>
 
-                {/* Split Content */}
                 <Row gutter={[16, 16]} align="stretch">
-                  {/* Left: Your Grievance & Vehicle */}
                   <Col xs={24} md={14}>
                     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between' }}>
                       <div>
@@ -537,117 +459,70 @@ export const DealerComplaintsPage: React.FC = () => {
                         <div
                           style={{
                             background: isDark ? 'rgba(15, 23, 42, 0.75)' : '#FFFBEB',
-                            border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid #FEF3C7',
                             borderLeft: '3.5px solid #F59E0B',
                             borderRadius: 6,
                             padding: '10px 14px',
                             fontSize: 13.5,
                             color: isDark ? '#F1F5F9' : '#1E293B',
-                            lineHeight: 1.5,
                           }}
                         >
-                          "{ticket.dealerMessage}"
+                          &ldquo;{ticket.dealerMessage}&rdquo;
                         </div>
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 10, fontSize: 12, color: isDark ? '#94A3B8' : '#475569' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                           <CarOutlined style={{ color: '#60A5FA' }} />
-                          <strong style={{ color: isDark ? '#CBD5E1' : '#334155' }}>Tanker:</strong> {ticket.truckNumber}
+                          <strong>Tanker:</strong> {ticket.truckNumber}
                         </span>
                         <span>•</span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                           <UserOutlined style={{ color: '#34D399' }} />
-                          <strong style={{ color: isDark ? '#CBD5E1' : '#334155' }}>Driver:</strong> {ticket.driverName}
+                          <strong>Driver:</strong> {ticket.driverName}
                         </span>
-                        <span>•</span>
-                        <a href={`tel:${ticket.driverPhone}`} style={{ color: isDark ? '#93C5FD' : '#2563EB', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <PhoneOutlined size={11} /> {ticket.driverPhone}
-                        </a>
+                        {ticket.driverPhone && (
+                          <a href={`tel:${ticket.driverPhone}`} style={{ color: isDark ? '#93C5FD' : '#2563EB', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <PhoneOutlined /> {ticket.driverPhone}
+                          </a>
+                        )}
                       </div>
                     </div>
                   </Col>
 
-                  {/* Right: Distributor Justification */}
                   <Col xs={24} md={10}>
                     <div
                       style={{
                         height: '100%',
                         background: isResolved
-                          ? isDark
-                            ? 'rgba(16, 185, 129, 0.12)'
-                            : '#F0FDF4'
-                          : isDark
-                          ? 'rgba(245, 158, 11, 0.12)'
-                          : '#FFFBEB',
-                        border: isResolved
-                          ? isDark
-                            ? '1px solid rgba(16, 185, 129, 0.3)'
-                            : '1px solid #BBF7D0'
-                          : isDark
-                          ? '1px solid rgba(245, 158, 11, 0.3)'
-                          : '1px solid #FDE68A',
+                          ? isDark ? 'rgba(16, 185, 129, 0.12)' : '#F0FDF4'
+                          : isDark ? 'rgba(245, 158, 11, 0.12)' : '#FFFBEB',
                         borderRadius: 8,
                         padding: '12px 16px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
                       }}
                     >
                       {isResolved ? (
                         <div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                            <Badge
-                              status="success"
-                              text={
-                                <strong style={{ color: isDark ? '#86EFAC' : '#166534', fontSize: 13 }}>
-                                  Distributor Justification
-                                </strong>
-                              }
-                            />
-                            <span style={{ fontSize: 11, color: isDark ? '#86EFAC' : '#15803D' }}>
-                              {ticket.justifiedAt}
-                            </span>
+                            <Badge status="success" text={<strong style={{ color: isDark ? '#86EFAC' : '#166534', fontSize: 13 }}>Distributor Justification</strong>} />
+                            <span style={{ fontSize: 11, color: isDark ? '#86EFAC' : '#15803D' }}>{ticket.justifiedAt}</span>
                           </div>
-
                           <div style={{ fontSize: 12.5, color: isDark ? '#D1FAE5' : '#14532D', lineHeight: 1.5 }}>
                             {ticket.distributorJustification}
                           </div>
-
-                          {ticket.actionTaken && (
-                            <div
-                              style={{
-                                marginTop: 8,
-                                background: isDark ? 'rgba(16, 185, 129, 0.22)' : '#DCFCE7',
-                                padding: '4px 8px',
-                                borderRadius: 4,
-                                fontSize: 11.5,
-                                color: isDark ? '#A7F3D0' : '#166534',
-                                fontWeight: 600,
-                              }}
-                            >
-                              Settlement: {ticket.actionTaken}
+                          {ticket.creditNoteAmount ? (
+                            <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: '#10B981' }}>
+                              Credit Compensated: ₹{ticket.creditNoteAmount.toLocaleString('en-IN')}
                             </div>
-                          )}
+                          ) : null}
                         </div>
                       ) : (
                         <div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                            <Badge
-                              status="processing"
-                              text={
-                                <strong style={{ color: isDark ? '#FCD34D' : '#B45309', fontSize: 13 }}>
-                                  Awaiting Ops Review
-                                </strong>
-                              }
-                            />
-                            <span style={{ fontSize: 11, color: isDark ? '#FCD34D' : '#B45309' }}>Turnaround &lt;2h</span>
+                            <Badge status="processing" text={<strong style={{ color: isDark ? '#FCD34D' : '#B45309', fontSize: 13 }}>Awaiting Ops Review</strong>} />
                           </div>
-
                           <div style={{ fontSize: 12.5, color: isDark ? '#FEF3C7' : '#92400E', lineHeight: 1.45 }}>
-                            Transmitted to Krishna Petroleum Logistics. Operations manager is verifying Kondapalli depot logs and driver telematics.
+                            Transmitted to your Regional Distributor for review.
                           </div>
-
                           {ticket.expectedResolution && (
                             <div style={{ marginTop: 8, fontSize: 11.5, color: isDark ? '#FDE68A' : '#78350F' }}>
                               <strong>Requested:</strong> {ticket.expectedResolution}
@@ -686,7 +561,7 @@ export const DealerComplaintsPage: React.FC = () => {
           layout="vertical"
           onFinish={handleCreateComplaint}
           initialValues={{
-            orderNumber: 'ORD-2026-8841',
+            refillOrderId: orders[0]?.id,
             category: 'tanker_delay',
             severity: 'High',
             expectedResolution: 'Demurrage waiver & immediate ETA update',
@@ -695,34 +570,26 @@ export const DealerComplaintsPage: React.FC = () => {
         >
           <Row gutter={16}>
             <Col span={12}>
-              <Form.Item
-                label="Related Delivery Order"
-                name="orderNumber"
-                rules={[{ required: true, message: 'Select the order' }]}
-              >
+              <Form.Item label="Related Delivery Order" name="refillOrderId">
                 <Select
-                  options={[
-                    { value: 'ORD-2026-8841', label: 'ORD-2026-8841 (12,000 L Diesel - AP16 TX 2690)' },
-                    { value: 'ORD-2026-8812', label: 'ORD-2026-8812 (12,000 L Diesel - AP16 TY 1102)' },
-                    { value: 'ORD-2026-8855', label: 'ORD-2026-8855 (8,000 L Petrol - TS09 UB 5512)' },
-                    { value: 'ORD-2026-8790', label: 'ORD-2026-8790 (16,000 L Diesel - AP16 TX 3390)' },
-                  ]}
+                  allowClear
+                  placeholder="Select order (optional)"
+                  options={orders.map((o) => ({
+                    value: o.id,
+                    label: `${o.orderCode} (${o.requestedQuantityLiters.toLocaleString('en-IN')} L ${o.fuelType})`,
+                  }))}
                 />
               </Form.Item>
             </Col>
 
             <Col span={12}>
-              <Form.Item
-                label="Dispute Category"
-                name="category"
-                rules={[{ required: true, message: 'Select category' }]}
-              >
+              <Form.Item label="Dispute Category" name="category" rules={[{ required: true }]}>
                 <Select
                   options={[
-                    { value: 'tanker_delay', label: '⏱️ Tanker Delay (>2 Hours)' },
-                    { value: 'dip_shortage', label: '📉 Dip Shortage / Fuel Variance' },
-                    { value: 'driver_conduct', label: '👨‍✈️ Driver Conduct / Safety Violation' },
-                    { value: 'seal_quality', label: '🔒 Broken Seal / Tampered Valve' },
+                    { value: 'tanker_delay', label: 'Tanker Delay' },
+                    { value: 'dip_shortage', label: 'Dip Shortage / Variance' },
+                    { value: 'driver_conduct', label: 'Driver Conduct' },
+                    { value: 'seal_quality', label: 'Broken Seal / Quality Issue' },
                   ]}
                 />
               </Form.Item>
@@ -731,51 +598,32 @@ export const DealerComplaintsPage: React.FC = () => {
 
           <Row gutter={16}>
             <Col span={12}>
-              <Form.Item
-                label="Urgency"
-                name="severity"
-                rules={[{ required: true, message: 'Select priority' }]}
-              >
+              <Form.Item label="Urgency" name="severity" rules={[{ required: true }]}>
                 <Select
                   options={[
-                    { value: 'Critical', label: '🚨 Critical (Pump dry-out imminent / Halted decanting)' },
-                    { value: 'High', label: '⚠️ High (Significant delay or >100L variance)' },
-                    { value: 'Medium', label: 'ℹ️ Medium (Operational feedback / Conduct concern)' },
+                    { value: 'Critical', label: 'Critical' },
+                    { value: 'High', label: 'High' },
+                    { value: 'Medium', label: 'Medium' },
                   ]}
                 />
               </Form.Item>
             </Col>
 
             <Col span={12}>
-              <Form.Item
-                label="Desired Resolution"
-                name="expectedResolution"
-                rules={[{ required: true, message: 'Please specify desired resolution' }]}
-              >
-                <Input placeholder="e.g. Credit note for 120L shortage, demurrage waiver" />
+              <Form.Item label="Desired Resolution" name="expectedResolution" rules={[{ required: true }]}>
+                <Input placeholder="e.g. Credit note for shortage" />
               </Form.Item>
             </Col>
           </Row>
 
-          <Form.Item
-            label="Observation / Issue Description"
-            name="dealerMessage"
-            rules={[{ required: true, message: 'Please describe the issue in detail' }]}
-          >
-            <Input.TextArea
-              rows={4}
-              placeholder="Detail what happened: e.g. Tanker was promised at 11:30 AM. Arrived at 2:45 PM. Compartment 2 dip measurement had 120 L shortage..."
-            />
+          <Form.Item label="Observation / Issue Description" name="dealerMessage" rules={[{ required: true }]}>
+            <Input.TextArea rows={4} placeholder="Describe the issue in detail..." />
           </Form.Item>
 
           <div style={{ textAlign: 'right', marginTop: 12 }}>
             <Space>
               <Button onClick={() => setIsModalOpen(false)}>Cancel</Button>
-              <Button
-                type="primary"
-                htmlType="submit"
-                style={{ background: '#2563EB', borderColor: '#2563EB', borderRadius: 6, fontWeight: 600 }}
-              >
+              <Button type="primary" htmlType="submit" loading={submitting}>
                 Submit Dispute to Distributor
               </Button>
             </Space>

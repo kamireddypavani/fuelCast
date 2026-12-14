@@ -1,10 +1,12 @@
 import React from 'react';
 import { Avatar, Dropdown, Space, Badge } from 'antd';
-import { User, LogOut, Bell } from 'lucide-react';
+import { BellIcon, Logout01Icon, User02Icon } from './hugeIcons';
 import { useNavigate } from 'react-router-dom';
 import { useAppSelector, useAppDispatch } from '../../redux/hooks';
 import { logout } from '../../redux/slices/authSlice';
+import { authService } from '../../services/authService';
 import ThemeToggle from '../ThemeToggle';
+import { HugeIcon } from './HugeIcon';
 import styles from './AppHeader.module.css';
 
 export const AppHeader: React.FC = () => {
@@ -13,21 +15,23 @@ export const AppHeader: React.FC = () => {
   const currentUser = useAppSelector((state) => state.auth.user);
   const activeRole = currentUser?.role || 'DISTRIBUTOR';
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await authService.logout();
     dispatch(logout());
-    localStorage.removeItem('token');
     navigate('/login');
   };
 
   const getProfilePath = () => {
     if (activeRole === 'ADMIN') return '/admin/roles';
     if (activeRole === 'DEALER') return '/dealer/profile';
+    if (activeRole === 'STAFF') return '/staff/readings';
     return '/distributor/profile';
   };
 
   const getAlertsPath = () => {
     if (activeRole === 'DEALER') return '/dealer/alerts';
     if (activeRole === 'ADMIN') return '/admin/notifications';
+    if (activeRole === 'STAFF') return '/staff/handovers';
     return '/distributor/alerts';
   };
 
@@ -47,20 +51,20 @@ export const AppHeader: React.FC = () => {
     { type: 'divider' as const },
     {
       key: 'profile',
-      icon: <User size={15} />,
+      icon: <HugeIcon icon={User02Icon} size={15} />,
       label: 'Account Profile',
       onClick: () => navigate(getProfilePath()),
     },
     {
       key: 'alerts',
-      icon: <Bell size={15} />,
-      label: 'Alerts & Messages',
+      icon: <HugeIcon icon={BellIcon} size={15} />,
+      label: activeRole === 'STAFF' ? 'My Handovers' : 'Alerts & Messages',
       onClick: () => navigate(getAlertsPath()),
     },
     { type: 'divider' as const },
     {
       key: 'logout',
-      icon: <LogOut size={15} />,
+      icon: <HugeIcon icon={Logout01Icon} size={15} />,
       label: 'Sign Out',
       danger: true,
       onClick: handleLogout,
@@ -80,10 +84,10 @@ export const AppHeader: React.FC = () => {
           className={styles.iconBtn}
           aria-label="Alerts"
           onClick={() => navigate(getAlertsPath())}
-          title="Notifications & Alerts"
+          title={activeRole === 'STAFF' ? 'Shift Handovers' : 'Notifications & Alerts'}
         >
-          <Badge count={activeRole === 'DEALER' ? 2 : 4} size="small" offset={[-2, 2]}>
-            <Bell size={20} style={{ color: 'inherit' }} />
+          <Badge dot size="small" offset={[-2, 2]}>
+            <HugeIcon icon={BellIcon} size={20} />
           </Badge>
         </button>
 
@@ -97,7 +101,9 @@ export const AppHeader: React.FC = () => {
                     ? '#7c3aed'
                     : activeRole === 'DEALER'
                       ? '#059669'
-                      : 'var(--primary-color)',
+                      : activeRole === 'STAFF'
+                        ? '#0284c7'
+                        : 'var(--primary-color)',
                 fontWeight: 700,
               }}
             >
@@ -110,7 +116,11 @@ export const AppHeader: React.FC = () => {
                   ? 'Platform Super Admin'
                   : currentUser?.role === 'DEALER'
                     ? 'Station Retailer'
-                    : 'Regional Distributor'}
+                    : currentUser?.role === 'STAFF'
+                      ? currentUser.isBunkManager
+                        ? 'Bunk Manager'
+                        : 'Station Staff'
+                      : 'Regional Distributor'}
               </span>
             </div>
           </Space>

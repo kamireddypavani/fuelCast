@@ -1,5 +1,5 @@
 // src/pages/dealer/DealerAiForecastPage.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Row,
   Col,
@@ -13,6 +13,7 @@ import {
   Modal,
   Form,
   message,
+  Spin,
 } from 'antd';
 import {
   Sparkles,
@@ -42,182 +43,157 @@ import {
 } from 'recharts';
 import { useNavigate } from 'react-router-dom';
 import { useAppSelector } from '../../redux/hooks';
+import { retailerService } from '../../services/retailerService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import { mapFuelTypeLabel, mapFuelTypeToApi, mapScenarioToApi } from '../../services/mappers';
+import type { RetailerForecastResponse, StationResponse } from '../../types/api';
 
 const { Title, Text } = Typography;
-
-// 7-Day Stock Depletion Simulation Data (Past 3 Days Actual + Future 4 Days AI Forecast)
-const BASE_DEPLETION_DATA = [
-  { date: 'Nov 19 (Wed)', diesel: 10400, petrol: 13800, speed: 8900, def: 2100, isActual: true },
-  { date: 'Nov 20 (Thu)', diesel: 8200, petrol: 12050, speed: 8460, def: 1980, isActual: true },
-  { date: 'Nov 21 (Today)', diesel: 4200, petrol: 8550, speed: 7900, def: 1850, isActual: true },
-  { date: 'Nov 22 (Sat - Day 1)', diesel: 2050, petrol: 5900, speed: 7300, def: 1720, isForecast: true },
-  { date: 'Nov 23 (Sun - Day 2)', diesel: 0, petrol: 3100, speed: 6750, def: 1590, isForecast: true, stockoutDiesel: true },
-  { date: 'Nov 24 (Mon - Day 3)', diesel: 0, petrol: 700, speed: 6200, def: 1470, isForecast: true, stockoutPetrol: true },
-  { date: 'Nov 25 (Tue - Day 4)', diesel: 0, petrol: 0, speed: 5650, def: 1350, isForecast: true },
-];
-
-// 24-Hour Hourly Consumption Curve (Peak Hours Breakdown)
-const HOURLY_CONSUMPTION_DATA = [
-  { hour: '00:00', diesel: 25, petrol: 10, total: 35, period: 'Night Highway Lull' },
-  { hour: '02:00', diesel: 30, petrol: 8, total: 38, period: 'Night Freight' },
-  { hour: '04:00', diesel: 45, petrol: 15, total: 60, period: 'Early Morning Transit' },
-  { hour: '06:00', diesel: 90, petrol: 65, total: 155, period: 'Early Commuter Flow' },
-  { hour: '08:00', diesel: 110, petrol: 145, total: 255, period: '⚡ Morning Office Rush' },
-  { hour: '10:00', diesel: 95, petrol: 130, total: 225, period: 'Morning Commercial' },
-  { hour: '12:00', diesel: 115, petrol: 90, total: 205, period: 'Midday City Traffic' },
-  { hour: '14:00', diesel: 140, petrol: 75, total: 215, period: '⚡ Highway Truck Logistics' },
-  { hour: '16:00', diesel: 125, petrol: 95, total: 220, period: 'Intercity Coaches' },
-  { hour: '18:00', diesel: 135, petrol: 170, total: 305, period: '🔥 Evening Mega Rush' },
-  { hour: '20:00', diesel: 120, petrol: 150, total: 270, period: 'Evening Shopping Flow' },
-  { hour: '22:00', diesel: 60, petrol: 45, total: 105, period: 'Night Cooldown' },
-];
 
 export const DealerAiForecastPage: React.FC = () => {
   const navigate = useNavigate();
   const isDark = useAppSelector((state) => state.theme.mode === 'dark');
 
-  // Interactive AI Multiplier Simulation State
+  const [loading, setLoading] = useState<boolean>(true);
+  const [stations, setStations] = useState<StationResponse[]>([]);
+  const [selectedStationId, setSelectedStationId] = useState<string | undefined>(undefined);
+  const [forecast, setForecast] = useState<RetailerForecastResponse | null>(null);
   const [simulationScenario, setSimulationScenario] = useState<'normal' | 'weekend' | 'festival' | 'harvest'>('weekend');
   const [isOrderModalOpen, setIsOrderModalOpen] = useState<boolean>(false);
   const [selectedRefillFuel, setSelectedRefillFuel] = useState<string>('Diesel');
+  const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [orderForm] = Form.useForm();
 
-  // Multiplier calculation based on user selection
-  const scenarioMultipliers = {
-    normal: { factor: 1.0, label: 'Standard Weekday Baseline', badge: '1.0x Burn', surgeDesc: 'Baseline city and highway commuter traffic.' },
-    weekend: { factor: 1.28, label: 'Weekend Highway Travel Surge', badge: '+28% Surge', surgeDesc: 'Heavy Friday-to-Sunday intercity private cars and tourist buses along NH-16.' },
-    festival: { factor: 1.48, label: 'Festival & Holiday Rush (Diwali / Sankranti)', badge: '+48% Surge', surgeDesc: 'Homecoming festival migration with 2.5x personal car and bike refills.' },
-    harvest: { factor: 1.35, label: 'Agricultural Harvest Tractor Surge', badge: '+35% Diesel', surgeDesc: 'Local Andhra farming tractors and agri-transport trucks taking bulk diesel.' },
+  const loadStationsAndForecast = useCallback(async (stationId?: string, scenario = simulationScenario) => {
+    setLoading(true);
+    try {
+      let currentStations = stations;
+      if (currentStations.length === 0) {
+        currentStations = await retailerService.getStations();
+        setStations(currentStations);
+      }
+      const targetId = stationId || selectedStationId || currentStations[0]?.id;
+      if (targetId) {
+        if (!selectedStationId) setSelectedStationId(targetId);
+        const fc = await retailerService.getStationForecast(targetId, mapScenarioToApi(scenario));
+        setForecast(fc);
+      }
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load AI depletion forecast'));
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedStationId, simulationScenario, stations]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadStationsAndForecast(selectedStationId, simulationScenario));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simulationScenario, selectedStationId]);
+
+  const activeStation = stations.find((s) => s.id === selectedStationId) || stations[0];
+
+  const scenarioMeta = {
+    normal: { label: 'Standard Weekday Baseline', badge: '1.0x Burn', surgeDesc: 'Baseline city and highway commuter traffic.' },
+    weekend: { label: 'Weekend Highway Travel Surge', badge: '+28% Surge', surgeDesc: 'Heavy Friday-to-Sunday intercity private cars and tourist buses.' },
+    festival: { label: 'Festival & Holiday Rush', badge: '+48% Surge', surgeDesc: 'Homecoming festival migration with surge personal car and bike refills.' },
+    harvest: { label: 'Agricultural Harvest Tractor Surge', badge: '+35% Diesel', surgeDesc: 'Regional farming tractors and agri-transport trucks taking bulk diesel.' },
   }[simulationScenario];
 
-  // Dynamic Multi-Tank Run-Dry Calculations
-  const tanksForecast = [
-    {
-      id: 'tank-1',
-      name: 'Tank 1 (Main Diesel)',
-      fuel: 'Diesel (HSD)',
-      color: '#38BDF8',
-      currentLiters: 4200,
-      capacityLiters: 20000,
-      safeMinLiters: 3000,
-      baseDailyBurn: 2000,
-      adjustedDailyBurn: Math.round(2000 * scenarioMultipliers.factor),
-      hoursToSafeMin: Math.max(0, Number(((4200 - 3000) / (2000 * scenarioMultipliers.factor / 24)).toFixed(1))),
-      hoursToBlank: Number((4200 / (2000 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      runDryDate: simulationScenario === 'festival' ? 'Saturday, 02:30 PM (Tomorrow)' : 'Saturday, 07:15 PM (Tomorrow)',
-      recommendedOrderLiters: 12000,
-      urgency: 'CRITICAL RUN-DRY',
-      urgencyColor: '#EF4444',
-      status: 'Runs completely BLANK in < 40 hours!',
-    },
-    {
-      id: 'tank-2',
-      name: 'Tank 2 (Regular Petrol MS)',
-      fuel: 'Petrol (MS)',
-      color: '#10B981',
-      currentLiters: 8550,
-      capacityLiters: 15000,
-      safeMinLiters: 2500,
-      baseDailyBurn: 1750,
-      adjustedDailyBurn: Math.round(1750 * scenarioMultipliers.factor),
-      hoursToSafeMin: Number(((8550 - 2500) / (1750 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      hoursToBlank: Number((8550 / (1750 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      runDryDate: simulationScenario === 'festival' ? 'Sunday, 11:00 PM (3 days)' : 'Monday, 04:30 PM (4 days)',
-      recommendedOrderLiters: 4000,
-      urgency: 'ORDER SOON',
-      urgencyColor: '#F59E0B',
-      status: 'Sufficient for weekend, breaches buffer Monday',
-    },
-    {
-      id: 'tank-3',
-      name: 'Tank 3 (Speed Premium XP95)',
-      fuel: 'Speed XP95',
-      color: '#A855F7',
-      currentLiters: 7900,
-      capacityLiters: 10000,
-      safeMinLiters: 1500,
-      baseDailyBurn: 440,
-      adjustedDailyBurn: Math.round(440 * (simulationScenario === 'festival' ? 1.6 : scenarioMultipliers.factor)),
-      hoursToSafeMin: Number(((7900 - 1500) / (440 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      hoursToBlank: Number((7900 / (440 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      runDryDate: 'Dec 09 (16.5 days remaining)',
-      recommendedOrderLiters: 0,
-      urgency: 'OPTIMAL',
-      urgencyColor: '#10B981',
-      status: 'Adequate reserve for over 2 weeks',
-    },
-    {
-      id: 'tank-4',
-      name: 'Tank 4 (DEF / AdBlue Fluid)',
-      fuel: 'DEF (BS6 Fluid)',
-      color: '#06B6D4',
-      currentLiters: 1850,
-      capacityLiters: 3000,
-      safeMinLiters: 500,
-      baseDailyBurn: 120,
-      adjustedDailyBurn: Math.round(120 * scenarioMultipliers.factor),
-      hoursToSafeMin: Number(((1850 - 500) / (120 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      hoursToBlank: Number((1850 / (120 * scenarioMultipliers.factor / 24)).toFixed(1)),
-      runDryDate: 'Dec 06 (14 days remaining)',
-      recommendedOrderLiters: 1000,
-      urgency: 'OPTIMAL',
-      urgencyColor: '#10B981',
-      status: 'Adequate reserve for 14 days',
-    },
-  ];
+  const depletionChartData = (forecast?.depletionTrajectory || []).map((pt) => ({
+    date: pt.date,
+    diesel: Number(pt.dieselLiters || 0),
+    petrol: Number(pt.petrolLiters || 0),
+    speed: Number(pt.powerPetrolLiters || 0),
+  }));
 
-  // Table Columns
+  const hourlyChartData = (forecast?.hourlyBurnProfile || []).map((pt) => ({
+    hour: pt.hourLabel,
+    total: Number(pt.litersPerHour || 0),
+  }));
+
+  const tanksForecast = (forecast?.tankForecasts || []).map((tf) => {
+    const stationTank = activeStation?.tanks?.find((t) => t.id === tf.tankId);
+    const cap = Number(stationTank?.capacityLiters || 20000);
+    const safeMin = Number(stationTank?.minSafeBufferLiters || 3000);
+    const cur = Number(tf.currentVolumeLiters || 0);
+    const dailyBurn = Number(tf.adjustedDailyBurnLiters || 1);
+    const hoursToSafeMin = Math.max(0, Number(((cur - safeMin) / Math.max(dailyBurn / 24, 1)).toFixed(1)));
+    const hoursToBlank = Number((cur / Math.max(dailyBurn / 24, 1)).toFixed(1));
+    const daysLeft = Number(tf.estimatedDaysLeft || 0);
+    const urgency = daysLeft <= 2.5 ? 'CRITICAL RUN-DRY' : daysLeft <= 5 ? 'ORDER SOON' : 'OPTIMAL';
+    const urgencyColor = daysLeft <= 2.5 ? '#EF4444' : daysLeft <= 5 ? '#F59E0B' : '#10B981';
+    const color =
+      tf.fuelType === 'PETROL' ? '#10B981' : tf.fuelType === 'POWER_PETROL' ? '#A855F7' : '#38BDF8';
+
+    return {
+      id: tf.tankId,
+      name: tf.tankName,
+      fuel: mapFuelTypeLabel(tf.fuelType),
+      color,
+      currentLiters: cur,
+      capacityLiters: cap,
+      safeMinLiters: safeMin,
+      adjustedDailyBurn: Math.round(dailyBurn),
+      hoursToSafeMin,
+      hoursToBlank,
+      daysLeft,
+      recommendedOrderLiters: Number(tf.recommendedRefillLiters || 0),
+      urgency,
+      urgencyColor,
+    };
+  });
+
   const tableColumns = [
     {
       title: 'Underground Tank & Fuel',
       key: 'tank',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: (typeof tanksForecast)[number]) => (
         <div>
           <strong style={{ color: 'var(--text-primary)', fontSize: 13 }}>{r.name}</strong>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
             <span style={{ width: 8, height: 8, borderRadius: '50%', background: r.color }} />
             <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-              {r.currentLiters.toLocaleString()} L of {r.capacityLiters.toLocaleString()} L ({Math.round((r.currentLiters / r.capacityLiters) * 100)}%)
+              {r.currentLiters.toLocaleString('en-IN')} L of {r.capacityLiters.toLocaleString('en-IN')} L ({Math.round((r.currentLiters / Math.max(r.capacityLiters, 1)) * 100)}%)
             </span>
           </div>
         </div>
       ),
     },
     {
-      title: 'Current Burn Velocity',
+      title: 'Adjusted Burn Velocity',
       key: 'burn',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: (typeof tanksForecast)[number]) => (
         <div>
           <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 12.5 }}>
-            {r.adjustedDailyBurn.toLocaleString()} L / day
+            {r.adjustedDailyBurn.toLocaleString('en-IN')} L / day
           </div>
           <div style={{ fontSize: 10.5, color: '#F59E0B' }}>
-            {scenarioMultipliers.badge} applied ({r.baseDailyBurn} L base)
+            {scenarioMeta.badge} applied
           </div>
         </div>
       ),
     },
     {
-      title: 'Hours to Safe Minimum (3,000 L)',
+      title: 'Hours to Safe Minimum',
       key: 'buffer',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: (typeof tanksForecast)[number]) => (
         <div>
           <span style={{ fontWeight: 700, color: r.hoursToSafeMin <= 24 ? '#EF4444' : 'var(--text-primary)' }}>
             {r.hoursToSafeMin} hours
           </span>
           <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-            {r.hoursToSafeMin <= 24 ? '🚨 Breaches buffer TODAY' : 'Buffer safe'}
+            {r.hoursToSafeMin <= 24 ? 'Breaches buffer within 24h' : 'Buffer safe'}
           </div>
         </div>
       ),
     },
     {
-      title: 'Predicted ZERO FUEL (Blank) Time',
+      title: 'Predicted Runway',
       key: 'blank',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: (typeof tanksForecast)[number]) => (
         <div>
           <div style={{ fontWeight: 800, color: r.urgencyColor, fontSize: 12.5 }}>
-            {r.runDryDate}
+            {r.daysLeft.toFixed(1)} days remaining
           </div>
           <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
             Countdown: ~{r.hoursToBlank} hours left
@@ -228,7 +204,7 @@ export const DealerAiForecastPage: React.FC = () => {
     {
       title: 'AI Proactive Action',
       key: 'action',
-      render: (_: any, r: any) => (
+      render: (_: unknown, r: (typeof tanksForecast)[number]) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {r.recommendedOrderLiters > 0 ? (
             <Button
@@ -238,11 +214,12 @@ export const DealerAiForecastPage: React.FC = () => {
               icon={<Truck size={12} />}
               onClick={() => {
                 setSelectedRefillFuel(r.fuel);
+                orderForm.setFieldsValue({ fuel: r.fuel, quantity: Math.max(4000, Math.round(r.recommendedOrderLiters / 4000) * 4000) });
                 setIsOrderModalOpen(true);
               }}
               style={{ fontWeight: 700, borderRadius: 6, fontSize: 11.5 }}
             >
-              Order {r.recommendedOrderLiters.toLocaleString()} L Now
+              Order {r.recommendedOrderLiters.toLocaleString('en-IN')} L Now
             </Button>
           ) : (
             <Tag color="success" style={{ fontWeight: 600, borderRadius: 4, margin: 0 }}>
@@ -255,14 +232,39 @@ export const DealerAiForecastPage: React.FC = () => {
     },
   ];
 
-  const handleRefillSubmit = (values: any) => {
-    message.success(`Refill order for ${values.quantity || 12000} L of ${selectedRefillFuel} dispatched to BPCL Kondapalli Depot!`);
-    setIsOrderModalOpen(false);
+  const handleRefillSubmit = async (values: { fuel?: string; quantity?: number }) => {
+    if (!activeStation) return;
+    setSubmittingOrder(true);
+    try {
+      const apiFuel = mapFuelTypeToApi(values.fuel || selectedRefillFuel);
+      const matchingTank = activeStation.tanks?.find((t) => t.fuelType === apiFuel);
+      await retailerService.requestRefill({
+        stationId: activeStation.id,
+        tankId: matchingTank?.id,
+        fuelType: apiFuel,
+        requestedQuantityLiters: values.quantity || 12000,
+        urgency: 'CRITICAL',
+      });
+      message.success(`Refill order for ${(values.quantity || 12000).toLocaleString('en-IN')} L of ${values.fuel || selectedRefillFuel} submitted!`);
+      setIsOrderModalOpen(false);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to submit refill order'));
+    } finally {
+      setSubmittingOrder(false);
+    }
   };
+
+  if (loading && !forecast) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
 
   return (
     <div style={{ maxWidth: 1240, margin: '0 auto', paddingBottom: 50, display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* 1. Header with Live Prediction Status */}
+      {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <Button
@@ -281,28 +283,38 @@ export const DealerAiForecastPage: React.FC = () => {
             }}
           />
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <Title level={3} style={{ margin: 0, color: 'var(--text-primary)', fontSize: 20, fontWeight: 800 }}>
                 FuelCast AI Depletion &amp; Peak Hour Predictor
               </Title>
               <Tag color="purple" style={{ fontWeight: 700, borderRadius: 100, fontSize: 11 }}>
                 <Sparkles size={12} style={{ display: 'inline', marginRight: 4 }} />
-                Self-Learning Model v3.2
+                {forecast?.stationName || 'Station Forecast'}
               </Tag>
             </div>
             <Text style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-              Learns 90-day hourly sales velocity, peak commuter rush, weekend surges &amp; festival spikes to prevent blank tanks.
+              {forecast?.modelNote || 'Live depletion curve and peak hourly outflow calculated from station telemetry.'}
             </Text>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {stations.length > 1 && (
+            <Select
+              size="small"
+              value={selectedStationId}
+              onChange={(val) => setSelectedStationId(val)}
+              style={{ minWidth: 180 }}
+              options={stations.map((s) => ({ value: s.id, label: s.name }))}
+            />
+          )}
           <Button
             icon={<RefreshCw size={13} />}
-            onClick={() => message.success('Telemetry re-analyzed: 2,160 past hours re-indexed with 98.4% model confidence.')}
+            loading={loading}
+            onClick={() => loadStationsAndForecast(selectedStationId, simulationScenario)}
             style={{ borderRadius: 6, fontWeight: 600, fontSize: 12 }}
           >
-            Re-train on Recent Dips
+            Re-analyze Forecast
           </Button>
           <Button
             type="primary"
@@ -315,7 +327,7 @@ export const DealerAiForecastPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Interactive AI Scenario & Traffic Multiplier Selector */}
+      {/* Interactive AI Scenario Selector */}
       <Card
         bordered={false}
         styles={{ body: { padding: '14px 18px' } }}
@@ -344,10 +356,10 @@ export const DealerAiForecastPage: React.FC = () => {
             </div>
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-primary)' }}>
-                Active Demand Simulation: <span style={{ color: '#A855F7' }}>{scenarioMultipliers.label}</span>
+                Active Demand Simulation: <span style={{ color: '#A855F7' }}>{scenarioMeta.label} ({forecast?.scenarioMultiplier?.toFixed(2) || '1.00'}x)</span>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                {scenarioMultipliers.surgeDesc}
+                {scenarioMeta.surgeDesc}
               </div>
             </div>
           </div>
@@ -365,7 +377,7 @@ export const DealerAiForecastPage: React.FC = () => {
             </Radio.Button>
             <Radio.Button value="festival">
               <PartyPopper size={12} style={{ display: 'inline', marginRight: 4 }} />
-              Festival / Holiday (+48%)
+              Festival (+48%)
             </Radio.Button>
             <Radio.Button value="harvest">
               <Flame size={12} style={{ display: 'inline', marginRight: 4 }} />
@@ -375,9 +387,8 @@ export const DealerAiForecastPage: React.FC = () => {
         </div>
       </Card>
 
-      {/* 3. 4 AI Forecast KPI Cards */}
+      {/* 4 AI Forecast KPI Cards */}
       <Row gutter={[12, 12]}>
-        {/* Card 1: Immediate Zero Stockout Alert */}
         <Col xs={24} sm={12} lg={6}>
           <Card
             bordered={false}
@@ -388,22 +399,18 @@ export const DealerAiForecastPage: React.FC = () => {
                 : '#FEF2F2',
               border: '1.5px solid rgba(239, 68, 68, 0.45)',
               borderRadius: 10,
-              boxShadow: '0 2px 10px rgba(239, 68, 68, 0.12)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#EF4444', textTransform: 'uppercase' }}>
-                  🚨 Predicted Zero Fuel
+                  Predicted Zero Fuel
                 </div>
                 <div style={{ fontSize: 20, fontWeight: 900, color: '#EF4444', marginTop: 2, lineHeight: 1.1 }}>
-                  28.5 Hours
+                  {(forecast?.predictedZeroFuelHours || 0).toFixed(1)} Hours
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 600, marginTop: 4 }}>
-                  Tank 1 (Diesel) runs BLANK
-                </div>
-                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                  Saturday ~07:15 PM without refill
+                  {forecast?.criticalTankName || 'Critical Tank'}
                 </div>
               </div>
               <div style={{ width: 32, height: 32, borderRadius: 8, background: 'rgba(239,68,68,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#EF4444' }}>
@@ -413,7 +420,6 @@ export const DealerAiForecastPage: React.FC = () => {
           </Card>
         </Col>
 
-        {/* Card 2: Peak Rush Hour Velocity */}
         <Col xs={24} sm={12} lg={6}>
           <Card
             bordered={false}
@@ -422,22 +428,18 @@ export const DealerAiForecastPage: React.FC = () => {
               background: isDark ? 'var(--panel-bg)' : '#FFFFFF',
               border: '1px solid var(--border-color)',
               borderRadius: 10,
-              boxShadow: 'var(--shadow-sm)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#F59E0B', textTransform: 'uppercase' }}>
-                  ⚡ Peak Hour Outflow
+                  Peak Hour Outflow
                 </div>
                 <div style={{ fontSize: 20, fontWeight: 900, color: 'var(--text-primary)', marginTop: 2, lineHeight: 1.1 }}>
-                  305 L / hr
+                  {Math.round(Number(forecast?.peakHourOutflowLiters || 0)).toLocaleString('en-IN')} L / hr
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 600, marginTop: 4 }}>
-                  Evening Rush (06 PM - 09 PM)
-                </div>
-                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                  Burns 42% of daily volume
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  Evening Peak Window
                 </div>
               </div>
               <div style={{ width: 32, height: 32, borderRadius: 8, background: 'rgba(245,158,11,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#F59E0B' }}>
@@ -447,7 +449,6 @@ export const DealerAiForecastPage: React.FC = () => {
           </Card>
         </Col>
 
-        {/* Card 3: AI Learning Confidence */}
         <Col xs={24} sm={12} lg={6}>
           <Card
             bordered={false}
@@ -456,22 +457,18 @@ export const DealerAiForecastPage: React.FC = () => {
               background: isDark ? 'var(--panel-bg)' : '#FFFFFF',
               border: '1px solid var(--border-color)',
               borderRadius: 10,
-              boxShadow: 'var(--shadow-sm)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#10B981', textTransform: 'uppercase' }}>
-                  🎯 Model Accuracy
+                  Tanks Monitored
                 </div>
                 <div style={{ fontSize: 20, fontWeight: 900, color: '#10B981', marginTop: 2, lineHeight: 1.1 }}>
-                  98.4%
+                  {tanksForecast.length} Tanks
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 600, marginTop: 4 }}>
-                  90 Days Historical Training
-                </div>
-                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                  Error variance &lt; 38 L per delivery
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  Scenario Multiplier: {forecast?.scenarioMultiplier?.toFixed(2)}x
                 </div>
               </div>
               <div style={{ width: 32, height: 32, borderRadius: 8, background: 'rgba(16,185,129,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10B981' }}>
@@ -481,7 +478,6 @@ export const DealerAiForecastPage: React.FC = () => {
           </Card>
         </Col>
 
-        {/* Card 4: Recommended Weekend Inflow */}
         <Col xs={24} sm={12} lg={6}>
           <Card
             bordered={false}
@@ -490,22 +486,18 @@ export const DealerAiForecastPage: React.FC = () => {
               background: isDark ? 'var(--panel-bg)' : '#FFFFFF',
               border: '1px solid var(--border-color)',
               borderRadius: 10,
-              boxShadow: 'var(--shadow-sm)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#2563EB', textTransform: 'uppercase' }}>
-                  🚚 Tanker Inflow Required
+                  Tanker Inflow Required
                 </div>
                 <div style={{ fontSize: 20, fontWeight: 900, color: '#2563EB', marginTop: 2, lineHeight: 1.1 }}>
-                  16,000 L
+                  {Math.round(Number(forecast?.tankerInflowRequiredLiters || 0)).toLocaleString('en-IN')} L
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--text-primary)', fontWeight: 600, marginTop: 4 }}>
-                  12k L Diesel + 4k L Petrol
-                </div>
-                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                  Order before Fri 11 AM to arrive Sat
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  Depot SLA: {activeStation?.deliveryLeadDays || 2} Days
                 </div>
               </div>
               <div style={{ width: 32, height: 32, borderRadius: 8, background: 'rgba(37,99,235,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#2563EB' }}>
@@ -516,25 +508,24 @@ export const DealerAiForecastPage: React.FC = () => {
         </Col>
       </Row>
 
-      {/* 4. Multi-Day Stock Depletion Curve & 24-Hour Peak Hours Grid */}
+      {/* Depletion Curve & Hourly Profile */}
       <Row gutter={[16, 16]}>
-        {/* Left: 7-Day Stock Depletion Curve to Zero Fuel (14 cols) */}
         <Col xs={24} lg={15}>
           <Card
             bordered={false}
             title={
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                 <span style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 13.5 }}>
-                  Multi-Day Stock Depletion Trajectory (Day 1 → Day 2 → Day 3 Run-Dry)
+                  Multi-Day Stock Depletion Trajectory
                 </span>
                 <div style={{ display: 'flex', gap: 10, fontSize: 11, color: 'var(--text-secondary)' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#38BDF8' }} />
-                    Diesel (Runs dry Sat night)
+                    Diesel
                   </span>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#10B981' }} />
-                    Petrol (Runs dry Mon)
+                    Petrol
                   </span>
                 </div>
               </div>
@@ -548,7 +539,7 @@ export const DealerAiForecastPage: React.FC = () => {
           >
             <div style={{ width: '100%', height: 220 }}>
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={BASE_DEPLETION_DATA} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                <AreaChart data={depletionChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                   <defs>
                     <linearGradient id="forecastDiesel" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#38BDF8" stopOpacity={0.6} />
@@ -564,51 +555,14 @@ export const DealerAiForecastPage: React.FC = () => {
                   <YAxis stroke="var(--text-secondary)" fontSize={10} tickLine={false} tickFormatter={(v) => `${v / 1000}k L`} />
                   <RechartsTooltip contentStyle={{ background: 'var(--panel-bg)', borderColor: 'var(--border-color)', borderRadius: 8, fontSize: 12 }} />
                   <ReferenceLine y={3000} stroke="#EF4444" strokeDasharray="3 3" label={{ value: 'Safe Min (3k L)', fill: '#EF4444', fontSize: 10, position: 'top' }} />
-                  <ReferenceLine x="Nov 21 (Today)" stroke="#38BDF8" strokeDasharray="2 2" label={{ value: 'Today', fill: '#38BDF8', fontSize: 10, position: 'insideTopLeft' }} />
-                  <Area
-                    type="monotone"
-                    dataKey="diesel"
-                    stroke="#38BDF8"
-                    strokeWidth={2}
-                    fill="url(#forecastDiesel)"
-                    name="Diesel (HSD)"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="petrol"
-                    stroke="#10B981"
-                    strokeWidth={2}
-                    fill="url(#forecastPetrol)"
-                    name="Regular Petrol (MS)"
-                  />
+                  <Area type="monotone" dataKey="diesel" stroke="#38BDF8" strokeWidth={2} fill="url(#forecastDiesel)" name="Diesel (HSD)" />
+                  <Area type="monotone" dataKey="petrol" stroke="#10B981" strokeWidth={2} fill="url(#forecastPetrol)" name="Regular Petrol (MS)" />
                 </AreaChart>
               </ResponsiveContainer>
-            </div>
-
-            <div
-              style={{
-                marginTop: 10,
-                padding: '8px 12px',
-                background: isDark ? 'rgba(239, 68, 68, 0.08)' : '#FEF2F2',
-                border: '1px solid rgba(239, 68, 68, 0.25)',
-                borderRadius: 8,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                fontSize: 11.5,
-              }}
-            >
-              <span style={{ color: '#EF4444', fontWeight: 700 }}>
-                ⚠️ Multi-Day Run-Dry Forecast:
-              </span>
-              <span style={{ color: 'var(--text-primary)' }}>
-                Day 1 (Fri): Burns 2,150 L → Day 2 (Sat): Burns 2,400 L → <strong>Day 3 (Sun): PUMPS COMPLETELY EMPTY (BLANK)</strong>
-              </span>
             </div>
           </Card>
         </Col>
 
-        {/* Right: 24-Hour Peak Hours Outflow (9 cols) */}
         <Col xs={24} lg={9}>
           <Card
             bordered={false}
@@ -618,7 +572,7 @@ export const DealerAiForecastPage: React.FC = () => {
                   Hourly Peak Traffic Burn Velocity
                 </span>
                 <Tag color="orange" style={{ margin: 0, fontWeight: 700, fontSize: 10.5 }}>
-                  Top Peak: 06 PM
+                  24h Profile
                 </Tag>
               </div>
             }
@@ -631,7 +585,7 @@ export const DealerAiForecastPage: React.FC = () => {
           >
             <div style={{ width: '100%', height: 220 }}>
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={HOURLY_CONSUMPTION_DATA} margin={{ top: 10, right: 10, left: -14, bottom: 0 }}>
+                <BarChart data={hourlyChartData} margin={{ top: 10, right: 10, left: -14, bottom: 0 }}>
                   <CartesianGrid stroke="var(--border-color)" strokeDasharray="3 3" opacity={0.3} />
                   <XAxis dataKey="hour" stroke="var(--text-secondary)" fontSize={9.5} tickLine={false} />
                   <YAxis stroke="var(--text-secondary)" fontSize={9.5} tickLine={false} />
@@ -640,25 +594,20 @@ export const DealerAiForecastPage: React.FC = () => {
                 </BarChart>
               </ResponsiveContainer>
             </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)', marginTop: 10 }}>
-              <span>Morning Peak: <strong>08:00 - 10:30 AM</strong></span>
-              <span>Evening Rush: <strong>05:30 - 09:30 PM</strong></span>
-            </div>
           </Card>
         </Col>
       </Row>
 
-      {/* 5. Run-Dry Prediction Table for All 4 Tanks */}
+      {/* Run-Dry Prediction Table */}
       <Card
         bordered={false}
         title={
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <span style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 14 }}>
-              Zero-Stockout Runway Matrix (All 4 Underground Tanks)
+              Zero-Stockout Runway Matrix ({tanksForecast.length} Underground Tanks)
             </span>
             <Tag color="blue" style={{ fontWeight: 600 }}>
-              Supply Depot SLA: 2 Days (BPCL Kondapalli)
+              Supply Depot SLA: {activeStation?.deliveryLeadDays || 2} Days ({activeStation?.depotName || 'Depot'})
             </Tag>
           </div>
         }
@@ -669,23 +618,17 @@ export const DealerAiForecastPage: React.FC = () => {
           boxShadow: 'var(--shadow-sm)',
         }}
       >
-        <Table
-          dataSource={tanksForecast}
-          columns={tableColumns}
-          rowKey="id"
-          pagination={false}
-          size="middle"
-        />
+        <Table dataSource={tanksForecast} columns={tableColumns} rowKey="id" pagination={false} size="middle" />
       </Card>
 
-      {/* 6. Upcoming Regional Festival & Highway Traffic Calendar */}
+      {/* Highway Surge Calendar Info */}
       <Card
         bordered={false}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Calendar size={16} color="#A855F7" />
             <span style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 13.5 }}>
-              Upcoming Highway Corridor Traffic &amp; Surge Calendar
+              Scenario Surge Multipliers Reference
             </span>
           </div>
         }
@@ -693,79 +636,46 @@ export const DealerAiForecastPage: React.FC = () => {
           background: 'var(--panel-bg)',
           border: '1px solid var(--border-color)',
           borderRadius: 12,
-          boxShadow: 'var(--shadow-sm)',
         }}
       >
         <Row gutter={[12, 12]}>
           <Col xs={24} sm={8}>
-            <div
-              style={{
-                background: 'var(--hover-bg)',
-                border: '1px solid var(--border-color)',
-                borderRadius: 8,
-                padding: '12px 14px',
-              }}
-            >
+            <div style={{ background: 'var(--hover-bg)', border: '1px solid var(--border-color)', borderRadius: 8, padding: '12px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>Nov 28 - Dec 01</strong>
-                <Tag color="orange">+25% Petrol</Tag>
+                <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>Weekend Highway Travel</strong>
+                <Tag color="orange">+28% Burn</Tag>
               </div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', marginTop: 4 }}>
-                Karthika Masam Temple Corridor
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                High weekend pilgrim traffic to Amaravathi &amp; Vijayawada Kanaka Durga temple.
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
+                Applies 1.28x multiplier across all underground tanks.
               </div>
             </div>
           </Col>
-
           <Col xs={24} sm={8}>
-            <div
-              style={{
-                background: 'var(--hover-bg)',
-                border: '1px solid var(--border-color)',
-                borderRadius: 8,
-                padding: '12px 14px',
-              }}
-            >
+            <div style={{ background: 'var(--hover-bg)', border: '1px solid var(--border-color)', borderRadius: 8, padding: '12px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>Dec 24 - Jan 02</strong>
-                <Tag color="purple">+35% Combined</Tag>
+                <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>Festival / Holiday Rush</strong>
+                <Tag color="red">+48% Burn</Tag>
               </div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', marginTop: 4 }}>
-                Year-End Holiday Highway Surge
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                NH-16 Hyderabad-Vijayawada-Vizag interstate express coaches and tourist traffic.
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
+                Applies 1.48x multiplier for peak interstate transit windows.
               </div>
             </div>
           </Col>
-
           <Col xs={24} sm={8}>
-            <div
-              style={{
-                background: 'var(--hover-bg)',
-                border: '1px solid var(--border-color)',
-                borderRadius: 8,
-                padding: '12px 14px',
-              }}
-            >
+            <div style={{ background: 'var(--hover-bg)', border: '1px solid var(--border-color)', borderRadius: 8, padding: '12px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>Jan 13 - Jan 17</strong>
-                <Tag color="red">+50% Mega Surge</Tag>
+                <strong style={{ color: 'var(--text-primary)', fontSize: 12.5 }}>Harvest Tractor Surge</strong>
+                <Tag color="purple">+35% Burn</Tag>
               </div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', marginTop: 4 }}>
-                Sankranti Harvest Mega Surge
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                Highest annual peak: homecoming mass transit + agricultural tractor diesel demand.
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
+                Applies 1.35x multiplier for regional agricultural diesel demand.
               </div>
             </div>
           </Col>
         </Row>
       </Card>
 
-      {/* 7. Quick Refill Tanker Order Modal */}
+      {/* Quick Refill Tanker Order Modal */}
       <Modal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -780,43 +690,26 @@ export const DealerAiForecastPage: React.FC = () => {
         <Form form={orderForm} layout="vertical" onFinish={handleRefillSubmit} style={{ marginTop: 14 }}>
           <Form.Item label="Target Fuel Tank" name="fuel" initialValue={selectedRefillFuel}>
             <Select onChange={(val) => setSelectedRefillFuel(val)}>
-              <Select.Option value="Diesel">Tank 1: Diesel (HSD) - Runs BLANK in 28.5 hrs (Critical)</Select.Option>
-              <Select.Option value="Petrol">Tank 2: Petrol (MS) - Runs dry Monday (Order Soon)</Select.Option>
-              <Select.Option value="Speed">Tank 3: Speed XP95 - Optimal (16 days)</Select.Option>
-              <Select.Option value="DEF">Tank 4: DEF / AdBlue - Optimal (14 days)</Select.Option>
+              {tanksForecast.map((t) => (
+                <Select.Option key={t.id} value={t.fuel}>
+                  {t.name} ({t.daysLeft.toFixed(1)}d left)
+                </Select.Option>
+              ))}
             </Select>
           </Form.Item>
 
           <Form.Item label="Refill Quantity (Standard 4,000 L Compartments)" name="quantity" initialValue={12000}>
             <Select>
-              <Select.Option value={4000}>4,000 L (1 Compartment - Safe Top-Up)</Select.Option>
+              <Select.Option value={4000}>4,000 L (1 Compartment)</Select.Option>
               <Select.Option value={8000}>8,000 L (2 Compartments)</Select.Option>
-              <Select.Option value={12000}>12,000 L (3 Compartments - AI Recommended)</Select.Option>
+              <Select.Option value={12000}>12,000 L (3 Compartments - Recommended)</Select.Option>
               <Select.Option value={16000}>16,000 L (4 Compartments - Full Tanker)</Select.Option>
             </Select>
           </Form.Item>
 
-          <div
-            style={{
-              background: 'rgba(37, 99, 235, 0.08)',
-              border: '1px solid rgba(37, 99, 235, 0.25)',
-              borderRadius: 8,
-              padding: '10px 12px',
-              fontSize: 12,
-              marginBottom: 16,
-            }}
-          >
-            <div style={{ fontWeight: 700, color: '#2563EB', marginBottom: 2 }}>
-              AI Smart Delivery Timing:
-            </div>
-            <div style={{ color: 'var(--text-secondary)' }}>
-              Order submitted now will be queued at BPCL Kondapalli Depot for dispatch tomorrow morning, arriving at Sharma Fuels by 02:00 PM (well ahead of the 07:15 PM zero-stockout threshold).
-            </div>
-          </div>
-
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <Button onClick={() => setIsOrderModalOpen(false)}>Cancel</Button>
-            <Button type="primary" htmlType="submit" style={{ fontWeight: 700, background: '#2563EB' }}>
+            <Button type="primary" htmlType="submit" loading={submittingOrder} style={{ fontWeight: 700, background: '#2563EB' }}>
               Confirm &amp; Transmit Order to Depot
             </Button>
           </div>

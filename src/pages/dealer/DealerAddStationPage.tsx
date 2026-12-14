@@ -1,5 +1,5 @@
 // src/pages/dealer/DealerAddStationPage.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Row,
   Col,
@@ -12,6 +12,7 @@ import {
   Tag,
   message,
   Modal,
+  Spin,
 } from 'antd';
 import {
   Plus,
@@ -20,7 +21,6 @@ import {
   Building2,
   CheckCircle2,
   Crown,
-  Sparkles,
   Phone,
   MessageSquare,
   Send,
@@ -30,6 +30,10 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppSelector } from '../../redux/hooks';
+import { retailerService } from '../../services/retailerService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import { formatRelativeTime, mapFuelTypeToApi } from '../../services/mappers';
+import type { StationResponse } from '../../types/api';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -53,21 +57,6 @@ interface PlanDetail {
   badgeColor: string;
   description: string;
   features: string[];
-}
-
-interface DealerStation {
-  id: string;
-  name: string;
-  code: string;
-  city: string;
-  area: string;
-  depot: string;
-  leadTime: string;
-  tanksCount: number;
-  totalCapacityLiters: number;
-  status: 'Active' | 'Under Maintenance';
-  telemetrySource: 'IoT ATG Probes' | 'Daily WhatsApp';
-  lastSync: string;
 }
 
 const DEALER_PLANS: PlanDetail[] = [
@@ -114,7 +103,6 @@ const DEALER_PLANS: PlanDetail[] = [
       'Smart Multi-Drop Tanker Milk-Run routing',
       'Auto-predictive depletion ordering',
       'Direct WhatsApp dispatch concierge with distributor',
-      'Dedicated logistics manager liaison',
     ],
   },
   {
@@ -127,76 +115,55 @@ const DEALER_PLANS: PlanDetail[] = [
     description: 'For large station retailer holding companies with pumps across multiple districts.',
     features: [
       'Up to 25 Pump Stations with unlimited tanks',
-      'Multi-depot OMC gantry allocation (BPCL + IOCL + HPCL)',
+      'Multi-depot OMC gantry allocation',
       'Direct ERP billing & tally ledger integration',
       '24/7 Priority Hazmat dispatch SLA',
     ],
   },
 ];
 
-const INITIAL_STATIONS: DealerStation[] = [
-  {
-    id: 'st-1',
-    name: 'Sharma Fuels (Benz Circle)',
-    code: 'FC-VJA-01',
-    city: 'Vijayawada',
-    area: 'Benz Circle, NH-16 Corridor',
-    depot: 'BPCL Kondapalli Depot',
-    leadTime: '2 Days',
-    tanksCount: 3,
-    totalCapacityLiters: 45000,
-    status: 'Active',
-    telemetrySource: 'IoT ATG Probes',
-    lastSync: 'Live (2 mins ago)',
-  },
-  {
-    id: 'st-2',
-    name: 'Sharma Express Station',
-    code: 'FC-VJA-02',
-    city: 'Mangalagiri',
-    area: 'Mangalagiri Bypass Junction',
-    depot: 'BPCL Kondapalli Depot',
-    leadTime: '2 Days',
-    tanksCount: 2,
-    totalCapacityLiters: 35000,
-    status: 'Active',
-    telemetrySource: 'IoT ATG Probes',
-    lastSync: 'Live (5 mins ago)',
-  },
-  {
-    id: 'st-3',
-    name: 'Sharma Highway Outpost',
-    code: 'FC-GNT-03',
-    city: 'Guntur',
-    area: 'Tadepalli Highway Outpost',
-    depot: 'IOCL Tadepalli Depot',
-    leadTime: '1 Day',
-    tanksCount: 2,
-    totalCapacityLiters: 30000,
-    status: 'Active',
-    telemetrySource: 'Daily WhatsApp',
-    lastSync: 'Today, 06:15 AM',
-  },
-];
-
 export const DealerAddStationPage: React.FC = () => {
   const navigate = useNavigate();
   const isDark = useAppSelector((state) => state.theme.mode === 'dark');
+  const currentUser = useAppSelector((state) => state.auth.user);
   const [form] = Form.useForm();
 
-  // Owner's Stations List & Plan State
-  const [stations, setStations] = useState<DealerStation[]>(INITIAL_STATIONS);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [stations, setStations] = useState<StationResponse[]>([]);
+  const [businessName, setBusinessName] = useState<string>(currentUser?.name || 'Retailer');
   const [currentPlan, setCurrentPlan] = useState<DealerPlanTier>('FREE');
+  const [maxStationsAllowed, setMaxStationsAllowed] = useState<number>(3);
   const [isContactAdminOpen, setIsContactAdminOpen] = useState<boolean>(false);
   const [selectedPlanForUpgrade, setSelectedPlanForUpgrade] = useState<DealerPlanTier>('GOLD');
-  const [adminNote, setAdminNote] = useState<string>('Requesting upgrade to Gold Plan to add Station #4 on NH-16 Guntur Corridor.');
+  const [adminNote, setAdminNote] = useState<string>('Requesting upgrade to Gold Plan to expand station quota.');
+
+  const defaultOwnerName = currentUser?.name || 'Retailer';
+
+  const loadStations = useCallback(async () => {
+    setLoading(true);
+    try {
+      const dash = await retailerService.getDashboard();
+      setStations(dash.stations || []);
+      setBusinessName(dash.businessName || defaultOwnerName);
+      const planUpper = (dash.subscriptionPlan || 'FREE').toUpperCase() as DealerPlanTier;
+      setCurrentPlan(DEALER_PLANS.some((p) => p.tier === planUpper) ? planUpper : 'FREE');
+      setMaxStationsAllowed(dash.maxStationsAllowed || 3);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load station list'));
+    } finally {
+      setLoading(false);
+    }
+  }, [defaultOwnerName]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadStations());
+  }, [loadStations]);
 
   const activePlanInfo = DEALER_PLANS.find((p) => p.tier === currentPlan) || DEALER_PLANS[0];
   const stationsCount = stations.length;
-  const isLimitReached = stationsCount >= activePlanInfo.stationLimit;
+  const isLimitReached = stationsCount >= maxStationsAllowed;
 
-  // Form states for new station
-  const dataSource = 'Auto-sync';
   const [tanks, setTanks] = useState<TankFormItem[]>([
     {
       id: 't-1',
@@ -211,13 +178,6 @@ export const DealerAddStationPage: React.FC = () => {
       fuelType: 'Petrol',
       capacityLiters: 15000,
       safeMinLiters: 2500,
-    },
-    {
-      id: 't-3',
-      name: 'Tank 3 (Speed XP95)',
-      fuelType: 'Speed Petrol',
-      capacityLiters: 10000,
-      safeMinLiters: 1500,
     },
   ]);
 
@@ -243,56 +203,81 @@ export const DealerAddStationPage: React.FC = () => {
     setTanks(tanks.filter((t) => t.id !== id));
   };
 
-  const handleTankChange = (id: string, field: keyof TankFormItem, value: any) => {
+  const handleTankChange = (id: string, field: keyof TankFormItem, value: unknown) => {
     setTanks(tanks.map((t) => (t.id === id ? { ...t, [field]: value } : t)));
   };
 
-  // Submit new pump station
-  const onFinish = (values: any) => {
+  const onFinish = async (values: {
+    name: string;
+    code: string;
+    city: string;
+    area: string;
+    state?: string;
+    depot: string;
+    leadTime: string;
+  }) => {
     if (isLimitReached) {
-      message.error(
-        `Station limit of ${activePlanInfo.stationLimit} reached on your ${activePlanInfo.title}. Please contact the Platform Administrator to upgrade to the Gold Plan.`
-      );
+      message.error(`Station limit of ${maxStationsAllowed} reached on your ${activePlanInfo.title}.`);
       setIsContactAdminOpen(true);
       return;
     }
 
-    const newStation: DealerStation = {
-      id: `st-${Date.now()}`,
-      name: values.name || 'New Station',
-      code: values.code || `FC-VJA-0${stations.length + 1}`,
-      city: values.city || 'Vijayawada',
-      area: values.area || 'Enikepadu Toll Plaza',
-      depot: values.depot || 'BPCL Kondapalli Depot',
-      leadTime: `${values.leadTime || 2} Days`,
-      tanksCount: tanks.length,
-      totalCapacityLiters: tanks.reduce((sum, t) => sum + Number(t.capacityLiters), 0),
-      status: 'Active',
-      telemetrySource: dataSource === 'Auto-sync' ? 'IoT ATG Probes' : 'Daily WhatsApp',
-      lastSync: 'Just now (Initialized)',
-    };
+    const retailerId = currentUser?.retailerId || stations[0]?.retailerId;
+    if (!retailerId) {
+      message.error('Retailer ID not found in session.');
+      return;
+    }
 
-    setStations([...stations, newStation]);
-    message.success(`Pump station "${newStation.name}" registered successfully to your retailer account!`);
-    form.resetFields();
-  };
-
-  // Admin approval simulation
-  const handleSimulateAdminApproval = (tier: DealerPlanTier) => {
-    setCurrentPlan(tier);
-    setIsContactAdminOpen(false);
-    const upgraded = DEALER_PLANS.find((p) => p.tier === tier);
-    message.success(`🎉 Administrator approved upgrade to ${upgraded?.title}! Quota extended to ${upgraded?.stationLimit} stations.`);
+    setSubmitting(true);
+    try {
+      await retailerService.createStation({
+        retailerId,
+        name: values.name,
+        stationCode: values.code,
+        address: values.area,
+        city: values.city,
+        state: values.state || 'Andhra Pradesh',
+        depotName: values.depot,
+        deliveryLeadDays: Number(values.leadTime) || 2,
+        syncMode: 'AUTO_SYNC',
+        telemetryActive: true,
+        tanks: tanks.map((t, idx) => ({
+          tankName: t.name,
+          fuelType: mapFuelTypeToApi(t.fuelType),
+          currentVolumeLiters: Math.round(t.capacityLiters * 0.6),
+          capacityLiters: t.capacityLiters,
+          minSafeBufferLiters: t.safeMinLiters,
+          avgDailySalesLiters: t.fuelType === 'Diesel' ? 2000 : 1500,
+          probeCode: `ATG-NEW-${idx + 1}`,
+          nozzleCount: 2,
+        })),
+      });
+      message.success(`Pump station "${values.name}" registered successfully!`);
+      form.resetFields();
+      await loadStations();
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to register station'));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSendAdminRequest = () => {
-    message.success(`Upgrade request for ${selectedPlanForUpgrade} Plan sent to Platform Administrator. Admin will review and approve.`);
+    message.success(`Upgrade request for ${selectedPlanForUpgrade} Plan noted. Contact your Platform Administrator or Distributor to update your station quota.`);
     setIsContactAdminOpen(false);
   };
 
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
+
   return (
     <div style={{ maxWidth: 1240, margin: '0 auto', paddingBottom: 50, display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* 1. Header with Back Navigation and Owner Profile */}
+      {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <Button
@@ -317,42 +302,37 @@ export const DealerAddStationPage: React.FC = () => {
               </Title>
               <Tag
                 color={isLimitReached ? 'warning' : 'success'}
-                style={{
-                  fontWeight: 700,
-                  borderRadius: 100,
-                  fontSize: 11,
-                  padding: '1px 10px',
-                }}
+                style={{ fontWeight: 700, borderRadius: 100, fontSize: 11, padding: '1px 10px' }}
               >
-                {isLimitReached ? '3 of 3 Stations Used (Quota Full)' : `${activePlanInfo.stationLimit - stationsCount} Slots Available`}
+                {isLimitReached
+                  ? `${stationsCount} of ${maxStationsAllowed} Stations Used (Quota Full)`
+                  : `${maxStationsAllowed - stationsCount} Slots Available`}
               </Tag>
             </div>
             <Text style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-              Station Retailer Portal • Manage existing retail pumps and request quota expansion from Administrator.
+              Station Retailer Portal • Manage existing retail pumps and register new outlets.
             </Text>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            style={{
-              background: isDark ? 'rgba(30, 41, 59, 0.7)' : '#F1F5F9',
-              border: '1px solid var(--border-color)',
-              borderRadius: 100,
-              padding: '4px 14px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 12,
-            }}
-          >
-            <span style={{ color: 'var(--text-secondary)' }}>Retailer:</span>
-            <strong style={{ color: 'var(--text-primary)' }}>Ramesh Sharma (Sharma Fuels)</strong>
-          </div>
+        <div
+          style={{
+            background: isDark ? 'rgba(30, 41, 59, 0.7)' : '#F1F5F9',
+            border: '1px solid var(--border-color)',
+            borderRadius: 100,
+            padding: '4px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 12,
+          }}
+        >
+          <span style={{ color: 'var(--text-secondary)' }}>Retailer:</span>
+          <strong style={{ color: 'var(--text-primary)' }}>{businessName}</strong>
         </div>
       </div>
 
-      {/* 2. SECTION 1: HOW MANY PUMP STATIONS THEY HAVE (SHOW THEM) */}
+      {/* Registered Pump Stations */}
       <Card
         bordered={false}
         title={
@@ -364,7 +344,7 @@ export const DealerAddStationPage: React.FC = () => {
               </span>
             </div>
             <Tag color="blue" style={{ fontWeight: 700, borderRadius: 100, fontSize: 11 }}>
-              Plan: {activePlanInfo.title} ({stations.length}/{activePlanInfo.stationLimit} Used)
+              Plan: {activePlanInfo.title} ({stations.length}/{maxStationsAllowed} Used)
             </Tag>
           </div>
         }
@@ -398,11 +378,11 @@ export const DealerAddStationPage: React.FC = () => {
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
                       <MapPin size={11} style={{ display: 'inline', marginRight: 3 }} />
-                      {station.area}, {station.city}
+                      {station.address}, {station.city}
                     </div>
                   </div>
                   <Tag color="cyan" style={{ fontWeight: 700, margin: 0, fontSize: 10.5 }}>
-                    {station.code}
+                    {station.stationCode}
                   </Tag>
                 </div>
 
@@ -419,29 +399,31 @@ export const DealerAddStationPage: React.FC = () => {
                 >
                   <div>
                     <span style={{ color: 'var(--text-secondary)' }}>Tanks:</span>{' '}
-                    <strong style={{ color: 'var(--text-primary)' }}>{station.tanksCount} Tanks</strong>
+                    <strong style={{ color: 'var(--text-primary)' }}>{station.tanks?.length || 0} Tanks</strong>
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>Capacity:</span>{' '}
-                    <strong style={{ color: 'var(--text-primary)' }}>{station.totalCapacityLiters.toLocaleString()} L</strong>
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {Number(station.totalCapacityLiters || 0).toLocaleString('en-IN')} L
+                    </strong>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-secondary)' }}>Depot:</span>{' '}
-                    <strong style={{ color: 'var(--text-primary)' }}>{station.depot.split(' ')[0]}</strong>
+                    <strong style={{ color: 'var(--text-primary)' }}>{(station.depotName || '').split(' ')[0]}</strong>
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <span style={{ color: 'var(--text-secondary)' }}>Lead:</span>{' '}
-                    <strong style={{ color: 'var(--text-primary)' }}>{station.leadTime}</strong>
+                    <strong style={{ color: 'var(--text-primary)' }}>{station.deliveryLeadDays} Days</strong>
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, marginTop: 'auto' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#10B981', fontWeight: 600 }}>
                     <RadioIcon size={12} />
-                    {station.telemetrySource}
+                    {station.syncMode || 'AUTO_SYNC'}
                   </span>
                   <span style={{ color: 'var(--text-secondary)', fontSize: 10.5 }}>
-                    {station.lastSync}
+                    {formatRelativeTime(station.lastPingAt)}
                   </span>
                 </div>
               </div>
@@ -450,7 +432,7 @@ export const DealerAddStationPage: React.FC = () => {
         </Row>
       </Card>
 
-      {/* 3. SECTION 2: TO ADD ANOTHER STATION -> SEE OUR PLANS & CONTACT ADMINISTRATOR */}
+      {/* Plans Card */}
       <Card
         bordered={false}
         title={
@@ -484,11 +466,6 @@ export const DealerAddStationPage: React.FC = () => {
           boxShadow: 'var(--shadow-sm)',
         }}
       >
-        <div style={{ marginBottom: 14, fontSize: 12.5, color: 'var(--text-secondary)' }}>
-          The Platform Admin provides <strong>3 pump stations free of charge</strong> under your starter tier. When you want to add a <strong>4th station</strong> or more, view our plans below and contact the administrator to expand your quota:
-        </div>
-
-        {/* 4 Plan Tier Cards */}
         <Row gutter={[14, 14]}>
           {DEALER_PLANS.map((plan) => {
             const isCurrent = currentPlan === plan.tier;
@@ -514,30 +491,9 @@ export const DealerAddStationPage: React.FC = () => {
                     flexDirection: 'column',
                     justifyContent: 'space-between',
                     height: '100%',
-                    boxShadow: isGold ? '0 4px 14px rgba(245, 158, 11, 0.15)' : 'none',
                     position: 'relative',
                   }}
                 >
-                  {isGold && (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: -10,
-                        right: 12,
-                        background: 'linear-gradient(135deg, #F59E0B 0%, #D97706 100%)',
-                        color: '#FFFFFF',
-                        fontSize: 9.5,
-                        fontWeight: 800,
-                        padding: '2px 8px',
-                        borderRadius: 10,
-                        letterSpacing: 0.3,
-                        boxShadow: '0 2px 6px rgba(245, 158, 11, 0.4)',
-                      }}
-                    >
-                      RECOMMENDED FOR 4TH STATION
-                    </div>
-                  )}
-
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <strong style={{ fontSize: 14, color: 'var(--text-primary)' }}>{plan.title}</strong>
@@ -545,15 +501,12 @@ export const DealerAddStationPage: React.FC = () => {
                         {plan.stationLimit} Stations
                       </Tag>
                     </div>
-
                     <div style={{ fontSize: 16, fontWeight: 800, color: isGold ? '#F59E0B' : '#2563EB', margin: '6px 0' }}>
                       {plan.priceMonthly}
                     </div>
-
                     <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 10, lineHeight: 1.35 }}>
                       {plan.description}
                     </div>
-
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginBottom: 14 }}>
                       {plan.features.map((feat, fIdx) => (
                         <div key={fIdx} style={{ fontSize: 10.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'flex-start', gap: 6 }}>
@@ -563,7 +516,6 @@ export const DealerAddStationPage: React.FC = () => {
                       ))}
                     </div>
                   </div>
-
                   <Button
                     type={isCurrent ? 'default' : isGold ? 'primary' : 'default'}
                     block
@@ -571,17 +523,9 @@ export const DealerAddStationPage: React.FC = () => {
                       setSelectedPlanForUpgrade(plan.tier);
                       setIsContactAdminOpen(true);
                     }}
-                    style={{
-                      borderRadius: 6,
-                      fontWeight: 700,
-                      height: 32,
-                      fontSize: 11.5,
-                      background: isGold && !isCurrent ? 'linear-gradient(135deg, #F59E0B 0%, #D97706 100%)' : undefined,
-                      border: isGold && !isCurrent ? 'none' : undefined,
-                      color: isCurrent ? 'var(--text-primary)' : undefined,
-                    }}
+                    style={{ borderRadius: 6, fontWeight: 700, height: 32, fontSize: 11.5 }}
                   >
-                    {isCurrent ? '✓ Current Plan (3 Stations)' : `Request ${plan.title.replace(' Plan', '')}`}
+                    {isCurrent ? `Current Plan (${maxStationsAllowed} Stations)` : `Request ${plan.title.replace(' Plan', '')}`}
                   </Button>
                 </div>
               </Col>
@@ -590,7 +534,7 @@ export const DealerAddStationPage: React.FC = () => {
         </Row>
       </Card>
 
-      {/* 4. SECTION 3: ADD NEW STATION FORM (UNLOCKED OR LOCKED WITH HELPER) */}
+      {/* Register New Station Form */}
       <Card
         bordered={false}
         title={
@@ -598,16 +542,16 @@ export const DealerAddStationPage: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Plus size={18} color="#10B981" />
               <span style={{ color: 'var(--text-primary)', fontWeight: 800, fontSize: 15 }}>
-                Register New Pump Station ({isLimitReached ? 'Station #4 - Quota Upgrade Required' : `Station #${stations.length + 1}`})
+                Register New Pump Station (Station #{stations.length + 1})
               </span>
             </div>
             {isLimitReached ? (
               <Tag color="warning" style={{ fontWeight: 700, borderRadius: 100 }}>
-                Locked: Free Starter Limit (3/3 Used)
+                Locked: Quota Full ({stationsCount}/{maxStationsAllowed} Used)
               </Tag>
             ) : (
               <Tag color="success" style={{ fontWeight: 700, borderRadius: 100 }}>
-                Unlocked ({activePlanInfo.stationLimit - stations.length} Slots Available on {activePlanInfo.title})
+                Unlocked ({maxStationsAllowed - stationsCount} Slots Available)
               </Tag>
             )}
           </div>
@@ -633,50 +577,16 @@ export const DealerAddStationPage: React.FC = () => {
               gap: 10,
             }}
           >
-            <div
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: '50%',
-                background: 'rgba(245, 158, 11, 0.15)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#F59E0B',
-              }}
-            >
-              <Lock size={22} />
-            </div>
+            <Lock size={26} color="#F59E0B" />
             <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
-              Station #4 Registration Locked Under Free Starter Tier
+              Station Registration Limit Reached ({stationsCount}/{maxStationsAllowed})
             </div>
-            <div style={{ maxWidth: 540, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-              You have currently connected all <strong>3 free pump stations</strong> provided by the Admin. To register Station #4, contact the administrator to activate the <strong>Gold Plan (supports up to 10 stations)</strong>.
+            <div style={{ maxWidth: 540, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              Contact your Platform Administrator or Regional Distributor to increase your station allowance.
             </div>
-
-            <div style={{ display: 'flex', gap: 10, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
-              <Button
-                type="primary"
-                icon={<MessageSquare size={14} />}
-                onClick={() => setIsContactAdminOpen(true)}
-                style={{
-                  background: 'linear-gradient(135deg, #F59E0B 0%, #D97706 100%)',
-                  border: 'none',
-                  borderRadius: 8,
-                  fontWeight: 700,
-                  height: 36,
-                }}
-              >
-                Contact Administrator to Upgrade Plan
-              </Button>
-              <Button
-                icon={<Sparkles size={14} />}
-                onClick={() => handleSimulateAdminApproval('GOLD')}
-                style={{ borderRadius: 8, height: 36, fontWeight: 600 }}
-              >
-                ⚡ Simulate Admin Approving Gold Plan (Instant Unlock)
-              </Button>
-            </div>
+            <Button type="primary" icon={<MessageSquare size={14} />} onClick={() => setIsContactAdminOpen(true)}>
+              Contact Administrator to Upgrade Plan
+            </Button>
           </div>
         ) : (
           <Form
@@ -684,13 +594,11 @@ export const DealerAddStationPage: React.FC = () => {
             layout="vertical"
             onFinish={onFinish}
             initialValues={{
-              name: 'Sharma Fuels - Highway Outpost 4',
               code: `FC-VJA-0${stations.length + 1}`,
               leadTime: '2',
               depot: 'BPCL Kondapalli Depot',
               state: 'Andhra Pradesh',
               city: 'Vijayawada',
-              area: 'NH-16 Enikepadu Toll Plaza',
             }}
           >
             <Row gutter={16}>
@@ -700,24 +608,16 @@ export const DealerAddStationPage: React.FC = () => {
                   name="name"
                   rules={[{ required: true, message: 'Please enter pump station name' }]}
                 >
-                  <Input placeholder="e.g. Sharma Fuels - Highway Outpost 4" style={{ borderRadius: 6, height: 36 }} />
+                  <Input placeholder="e.g. Sharma Fuels - Highway Outpost" style={{ borderRadius: 6, height: 36 }} />
                 </Form.Item>
               </Col>
               <Col xs={24} md={6}>
-                <Form.Item
-                  label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Station Code</span>}
-                  name="code"
-                  rules={[{ required: true }]}
-                >
-                  <Input placeholder="e.g. FC-VJA-04" style={{ borderRadius: 6, height: 36 }} />
+                <Form.Item label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Station Code</span>} name="code" rules={[{ required: true }]}>
+                  <Input placeholder="e.g. FC-VJA-02" style={{ borderRadius: 6, height: 36 }} />
                 </Form.Item>
               </Col>
               <Col xs={24} md={6}>
-                <Form.Item
-                  label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>City / District</span>}
-                  name="city"
-                  rules={[{ required: true }]}
-                >
+                <Form.Item label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>City / District</span>} name="city" rules={[{ required: true }]}>
                   <Input placeholder="e.g. Vijayawada" style={{ borderRadius: 6, height: 36 }} />
                 </Form.Item>
               </Col>
@@ -725,19 +625,12 @@ export const DealerAddStationPage: React.FC = () => {
 
             <Row gutter={16}>
               <Col xs={24} md={8}>
-                <Form.Item
-                  label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Area / Highway Corridor</span>}
-                  name="area"
-                  rules={[{ required: true }]}
-                >
+                <Form.Item label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Area / Highway Corridor</span>} name="area" rules={[{ required: true }]}>
                   <Input placeholder="e.g. NH-16 Enikepadu Toll" style={{ borderRadius: 6, height: 36 }} />
                 </Form.Item>
               </Col>
               <Col xs={24} md={8}>
-                <Form.Item
-                  label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Designated Oil Supply Depot</span>}
-                  name="depot"
-                >
+                <Form.Item label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Designated Oil Supply Depot</span>} name="depot">
                   <Select style={{ width: '100%', height: 36 }}>
                     <Option value="BPCL Kondapalli Depot">BPCL Kondapalli Depot (Vijayawada)</Option>
                     <Option value="IOCL Tadepalli Depot">IOCL Tadepalli Depot (Guntur)</Option>
@@ -746,10 +639,7 @@ export const DealerAddStationPage: React.FC = () => {
                 </Form.Item>
               </Col>
               <Col xs={24} md={8}>
-                <Form.Item
-                  label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Delivery Lead Time</span>}
-                  name="leadTime"
-                >
+                <Form.Item label={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Delivery Lead Time</span>} name="leadTime">
                   <Select style={{ width: '100%', height: 36 }}>
                     <Option value="1">1 Day (Express Corridor)</Option>
                     <Option value="2">2 Days (Standard Delivery)</Option>
@@ -759,7 +649,6 @@ export const DealerAddStationPage: React.FC = () => {
               </Col>
             </Row>
 
-            {/* Underground Tanks */}
             <div style={{ marginTop: 10, marginBottom: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <span style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 13 }}>
@@ -796,10 +685,10 @@ export const DealerAddStationPage: React.FC = () => {
                         onChange={(val) => handleTankChange(tank.id, 'fuelType', val)}
                         style={{ width: '100%', height: 32 }}
                       >
-                        <Option value="Diesel">💧 Diesel (HSD)</Option>
-                        <Option value="Petrol">🟢 Regular Petrol (MS)</Option>
-                        <Option value="Speed Petrol">🟣 Speed XP95</Option>
-                        <Option value="DEF">🔵 DEF / AdBlue</Option>
+                        <Option value="Diesel">Diesel (HSD)</Option>
+                        <Option value="Petrol">Regular Petrol (MS)</Option>
+                        <Option value="Speed Petrol">Speed XP95</Option>
+                        <Option value="DEF">DEF / AdBlue</Option>
                       </Select>
                     </Col>
                     <Col xs={24} sm={5}>
@@ -848,6 +737,7 @@ export const DealerAddStationPage: React.FC = () => {
               <Button
                 type="primary"
                 htmlType="submit"
+                loading={submitting}
                 style={{
                   borderRadius: 6,
                   fontWeight: 700,
@@ -862,7 +752,7 @@ export const DealerAddStationPage: React.FC = () => {
         )}
       </Card>
 
-      {/* 5. CONTACT ADMINISTRATOR MODAL */}
+      {/* Contact Administrator Modal */}
       <Modal
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -875,113 +765,25 @@ export const DealerAddStationPage: React.FC = () => {
         footer={null}
         width={600}
         centered
-        styles={{
-          body: {
-            maxHeight: 'calc(82vh - 60px)',
-            overflowY: 'auto',
-            paddingRight: 4,
-          },
-        }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 6 }}>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
-            In accordance with platform governance, the <strong>Platform Administrator</strong> provisions distributor licenses and station retailer quotas.
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            Selected Tier: <strong>{DEALER_PLANS.find((p) => p.tier === selectedPlanForUpgrade)?.title}</strong>
           </div>
-
-          <div
-            style={{
-              background: isDark ? 'rgba(37, 99, 235, 0.08)' : '#EFF6FF',
-              border: '1px solid rgba(37, 99, 235, 0.25)',
-              borderRadius: 8,
-              padding: '10px 14px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Selected Tier:</span>
-                <div style={{ fontSize: 14, fontWeight: 800, color: '#2563EB' }}>
-                  {DEALER_PLANS.find((p) => p.tier === selectedPlanForUpgrade)?.title}
-                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 500, marginLeft: 6 }}>
-                    ({DEALER_PLANS.find((p) => p.tier === selectedPlanForUpgrade)?.stationLimit} Stations Quota)
-                  </span>
-                </div>
-              </div>
-              <Tag color="gold" style={{ fontWeight: 700, margin: 0, padding: '2px 8px' }}>
-                {DEALER_PLANS.find((p) => p.tier === selectedPlanForUpgrade)?.priceMonthly}
-              </Tag>
-            </div>
+          <Input.TextArea
+            rows={2}
+            value={adminNote}
+            onChange={(e) => setAdminNote(e.target.value)}
+            placeholder="Explain why you want to expand stations..."
+          />
+          <div style={{ background: 'var(--hover-bg)', border: '1px solid var(--border-color)', borderRadius: 8, padding: '10px 12px', fontSize: 11.5 }}>
+            <div><Phone size={12} style={{ display: 'inline', marginRight: 4 }} /> Admin Hotline: <strong>+91 98480 12345</strong></div>
           </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)' }}>
-              Note for Administrator:
-            </label>
-            <Input.TextArea
-              rows={2}
-              value={adminNote}
-              onChange={(e) => setAdminNote(e.target.value)}
-              placeholder="Explain why you want to expand stations and specify highway corridors..."
-              style={{ borderRadius: 6, fontSize: 12 }}
-            />
-          </div>
-
-          {/* Administrator Direct Channels */}
-          <div
-            style={{
-              background: 'var(--hover-bg)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 8,
-              padding: '10px 12px',
-              fontSize: 11.5,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-            }}
-          >
-            <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 12 }}>
-              Platform Administrator Contact Desk:
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
-              <span>
-                <Phone size={12} style={{ display: 'inline', marginRight: 4, color: '#2563EB' }} />
-                Admin Hotline:
-              </span>
-              <strong style={{ color: 'var(--text-primary)' }}>+91 98480 12345 (Toll-Free Desk)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
-              <span>
-                <MessageSquare size={12} style={{ display: 'inline', marginRight: 4, color: '#25D366' }} />
-                Admin WhatsApp:
-              </span>
-              <strong style={{ color: '#25D366' }}>+91 98480 99999 (Immediate Approvals)</strong>
-            </div>
-          </div>
-
-          {/* Action Row */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, flexWrap: 'wrap', gap: 8 }}>
-            <Button
-              size="small"
-              icon={<Sparkles size={13} />}
-              onClick={() => handleSimulateAdminApproval(selectedPlanForUpgrade)}
-              style={{ fontWeight: 600, fontSize: 11.5, height: 32 }}
-            >
-              ⚡ Instant Admin Approval (Demo)
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => setIsContactAdminOpen(false)}>Cancel</Button>
+            <Button type="primary" icon={<Send size={13} />} onClick={handleSendAdminRequest}>
+              Send Request to Admin
             </Button>
-
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Button size="small" onClick={() => setIsContactAdminOpen(false)} style={{ height: 32, fontSize: 12 }}>
-                Cancel
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                icon={<Send size={13} />}
-                onClick={handleSendAdminRequest}
-                style={{ fontWeight: 700, background: '#2563EB', height: 32, fontSize: 12 }}
-              >
-                Send Request to Admin
-              </Button>
-            </div>
           </div>
         </div>
       </Modal>

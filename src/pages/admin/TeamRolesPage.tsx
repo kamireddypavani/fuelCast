@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Row,
   Col,
@@ -15,69 +15,101 @@ import {
   Select,
   Switch,
   message,
+  Spin,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
+import { adminService } from '../../services/adminService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import type { PlatformSettingsResponse, UserResponse } from '../../types/api';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
 
 export const TeamRolesPage: React.FC = () => {
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [teamMembers, setTeamMembers] = useState<UserResponse[]>([]);
+  const [settings, setSettings] = useState<PlatformSettingsResponse | null>(null);
   const [form] = Form.useForm();
 
-  const teamMembers = [
-    {
-      id: 'usr-1',
-      name: 'Aditya Reddy',
-      email: 'aditya.reddy@fuelcast.in',
-      role: 'Super Admin',
-      twoFactor: 'Enforced (TOTP)',
-      lastActive: 'Today, 11:42 AM IST',
-      status: 'Active',
-    },
-    {
-      id: 'usr-2',
-      name: 'Pavani K.',
-      email: 'pavani.k@fuelcast.in',
-      role: 'Operations Engineer',
-      twoFactor: 'Enforced (SMS)',
-      lastActive: 'Today, 10:15 AM IST',
-      status: 'Active',
-    },
-    {
-      id: 'usr-3',
-      name: 'Sunil Verma',
-      email: 'sunil.verma@fuelcast.in',
-      role: 'Support Specialist',
-      twoFactor: 'Enforced (TOTP)',
-      lastActive: 'Yesterday, 06:30 PM IST',
-      status: 'Active',
-    },
-    {
-      id: 'usr-4',
-      name: 'Deepa N.',
-      email: 'deepa.n@fuelcast.in',
-      role: 'Billing Manager',
-      twoFactor: 'Pending Setup',
-      lastActive: '3 days ago',
-      status: 'Pending 2FA',
-    },
-  ];
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [team, s] = await Promise.all([
+        adminService.getAdminTeam(),
+        adminService.getPlatformSettings(),
+      ]);
+      setTeamMembers(team);
+      setSettings(s);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load admin team'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const handleInvite = (values: any) => {
-    message.success(`Security invite sent to ${values.email}! Two-step setup required upon first login.`);
-    setIsModalOpen(false);
-    form.resetFields();
+  useEffect(() => {
+    void Promise.resolve().then(() => loadData());
+  }, [loadData]);
+
+  const handleTogglePolicy = async (field: 'mandatory2fa' | 'newDeviceAlerts' | 'autoSessionTimeoutMinutes', value: boolean | number) => {
+    try {
+      const updated = await adminService.updatePlatformSettings({ [field]: value });
+      setSettings(updated);
+      message.success('Security policy updated');
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to update security policy'));
+    }
+  };
+
+  const handleInvite = async (values: {
+    firstName: string;
+    lastName?: string;
+    email: string;
+    phoneNumber?: string;
+    roleName: string;
+    initialPassword?: string;
+  }) => {
+    setSubmitting(true);
+    try {
+      await adminService.inviteAdmin({
+        firstName: values.firstName,
+        lastName: values.lastName,
+        email: values.email,
+        phoneNumber: values.phoneNumber,
+        roleName: values.roleName || 'ADMIN',
+        initialPassword: values.initialPassword || 'Admin@2026',
+      });
+      message.success(`Admin account provisioned for ${values.email}!`);
+      setIsModalOpen(false);
+      form.resetFields();
+      await loadData();
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to invite administrator'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRevokeSessions = async (user: UserResponse) => {
+    try {
+      await adminService.revokeUserSessions(user.id);
+      message.success(`All active sessions revoked for ${user.firstName} ${user.lastName}.`);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to revoke sessions'));
+    }
   };
 
   const columns = [
     {
       title: 'Administrator',
-      dataIndex: 'name',
       key: 'name',
-      render: (text: string, r: any) => (
+      render: (_: unknown, r: UserResponse) => (
         <div>
-          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{text}</div>
+          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+            {r.firstName} {r.lastName}
+          </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{r.email}</div>
         </div>
       ),
@@ -86,52 +118,43 @@ export const TeamRolesPage: React.FC = () => {
       title: 'Assigned Role',
       dataIndex: 'role',
       key: 'role',
-      render: (role: string) => {
-        let color = 'blue';
-        if (role === 'Super Admin') color = 'purple';
-        if (role === 'Operations Engineer') color = 'cyan';
-        return <Tag color={color}>{role}</Tag>;
-      },
+      render: (role: string) => <Tag color="purple">{role}</Tag>,
     },
     {
-      title: 'Two-Step Security',
-      dataIndex: 'twoFactor',
-      key: 'twoFactor',
-      render: (twoFactor: string) => {
-        const isEnforced = (twoFactor || '').includes('Enforced');
-        return (
-          <Badge
-            status={isEnforced ? 'success' : 'warning'}
-            text={<span style={{ color: 'var(--text-primary)', fontSize: 12 }}>{twoFactor || 'Not Enabled'}</span>}
-          />
-        );
-      },
+      title: 'Phone',
+      dataIndex: 'phoneNumber',
+      key: 'phoneNumber',
+      render: (p: string) => <span style={{ fontSize: 12 }}>{p || 'N/A'}</span>,
     },
     {
-      title: 'Last Active Session',
-      dataIndex: 'lastActive',
-      key: 'lastActive',
-      render: (time: string) => (
-        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{time}</span>
-      ),
+      title: 'Status',
+      key: 'status',
+      render: (_: unknown, r: UserResponse) => {
+        const active = r.isActive ?? r.active ?? true;
+        return <Badge status={active ? 'success' : 'default'} text={active ? 'Active' : 'Inactive'} />;
+      },
     },
     {
       title: 'Action',
       key: 'action',
-      render: (_: any, r: any) => (
-        <Button
-          size="small"
-          onClick={() => message.info(`Session invalidated for ${r.name}. Re-authentication required.`)}
-        >
+      render: (_: unknown, r: UserResponse) => (
+        <Button size="small" onClick={() => handleRevokeSessions(r)}>
           Revoke Session
         </Button>
       ),
     },
   ];
 
+  if (loading && teamMembers.length === 0) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 320 }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
+
   return (
     <div style={{ paddingBottom: 40 }}>
-      {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
         <div>
           <Title level={3} style={{ margin: 0, color: 'var(--text-primary)' }}>
@@ -142,11 +165,7 @@ export const TeamRolesPage: React.FC = () => {
           </Text>
         </div>
         <Space>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => setIsModalOpen(true)}
-          >
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setIsModalOpen(true)}>
             Invite Admin
           </Button>
           <Tag color="purple" style={{ padding: '4px 12px', fontSize: 13, borderRadius: 16 }}>
@@ -158,121 +177,89 @@ export const TeamRolesPage: React.FC = () => {
       {/* Security Policies Row */}
       <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
         <Col xs={24} sm={8}>
-          <Card
-            bordered={false}
-            style={{
-              background: 'var(--panel-bg)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 12,
-            }}
-          >
+          <Card bordered={false} style={{ background: 'var(--panel-bg)', border: '1px solid var(--border-color)', borderRadius: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <strong style={{ color: 'var(--text-primary)', display: 'block' }}>Mandatory 2FA</strong>
+                <strong style={{ display: 'block' }}>Mandatory 2FA</strong>
                 <Text style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Enforced for all admin roles</Text>
               </div>
-              <Switch defaultChecked />
+              <Switch
+                checked={settings?.mandatory2fa ?? false}
+                onChange={(checked) => handleTogglePolicy('mandatory2fa', checked)}
+              />
             </div>
           </Card>
         </Col>
 
         <Col xs={24} sm={8}>
-          <Card
-            bordered={false}
-            style={{
-              background: 'var(--panel-bg)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 12,
-            }}
-          >
+          <Card bordered={false} style={{ background: 'var(--panel-bg)', border: '1px solid var(--border-color)', borderRadius: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <strong style={{ color: 'var(--text-primary)', display: 'block' }}>New Device Alerts</strong>
+                <strong style={{ display: 'block' }}>New Device Alerts</strong>
                 <Text style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Email notification on unknown IP</Text>
               </div>
-              <Switch defaultChecked />
+              <Switch
+                checked={settings?.newDeviceAlerts ?? false}
+                onChange={(checked) => handleTogglePolicy('newDeviceAlerts', checked)}
+              />
             </div>
           </Card>
         </Col>
 
         <Col xs={24} sm={8}>
-          <Card
-            bordered={false}
-            style={{
-              background: 'var(--panel-bg)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 12,
-            }}
-          >
+          <Card bordered={false} style={{ background: 'var(--panel-bg)', border: '1px solid var(--border-color)', borderRadius: 12 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <strong style={{ color: 'var(--text-primary)', display: 'block' }}>Auto Session Timeout</strong>
-                <Text style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Log out after 30m idle</Text>
+                <strong style={{ display: 'block' }}>Auto Session Timeout</strong>
+                <Text style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  {settings?.autoSessionTimeoutMinutes ?? 30}m idle timeout
+                </Text>
               </div>
-              <Switch defaultChecked />
+              <Switch
+                checked={(settings?.autoSessionTimeoutMinutes ?? 30) > 0}
+                onChange={(checked) => handleTogglePolicy('autoSessionTimeoutMinutes', checked ? 30 : 0)}
+              />
             </div>
           </Card>
         </Col>
       </Row>
 
-      {/* Team Table Card */}
-      <Card
-        title={<span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Active Platform Administrators</span>}
-        style={{
-          background: 'var(--panel-bg)',
-          borderColor: 'var(--border-color)',
-          borderRadius: 12,
-        }}
-      >
-        <Table
-          dataSource={teamMembers}
-          columns={columns}
-          rowKey="id"
-          pagination={false}
-        />
+      <Card title={<span style={{ fontWeight: 600 }}>Active Platform Administrators ({teamMembers.length})</span>} style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-color)', borderRadius: 12 }}>
+        <Table dataSource={teamMembers} columns={columns} rowKey="id" pagination={false} />
       </Card>
 
-      {/* Invite Admin Modal */}
-      <Modal
-        title={<span style={{ color: 'var(--text-primary)' }}>Invite Administrator</span>}
-        open={isModalOpen}
-        onCancel={() => setIsModalOpen(false)}
-        footer={null}
-      >
+      <Modal title="Invite Administrator" open={isModalOpen} onCancel={() => setIsModalOpen(false)} footer={null} destroyOnClose>
         <Form form={form} layout="vertical" onFinish={handleInvite} style={{ marginTop: 16 }}>
-          <Form.Item
-            label={<span style={{ color: 'var(--text-primary)' }}>Full Name</span>}
-            name="name"
-            rules={[{ required: true }]}
-          >
-            <Input placeholder="e.g. Rohith Kumar" />
-          </Form.Item>
-
-          <Form.Item
-            label={<span style={{ color: 'var(--text-primary)' }}>Official Email</span>}
-            name="email"
-            rules={[{ required: true, type: 'email' }]}
-          >
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item label="First Name" name="firstName" rules={[{ required: true }]}>
+                <Input placeholder="e.g. Rohith" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="Last Name" name="lastName">
+                <Input placeholder="e.g. Kumar" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item label="Official Email" name="email" rules={[{ required: true, type: 'email' }]}>
             <Input placeholder="rohith@fuelcast.in" />
           </Form.Item>
-
-          <Form.Item
-            label={<span style={{ color: 'var(--text-primary)' }}>Role Permission Tier</span>}
-            name="role"
-            initialValue="Operations Engineer"
-          >
+          <Form.Item label="Phone Number" name="phoneNumber">
+            <Input placeholder="+91 98480 00000" />
+          </Form.Item>
+          <Form.Item label="Role" name="roleName" initialValue="ADMIN">
             <Select>
-              <Option value="Super Admin">Super Admin (Unrestricted System Access)</Option>
-              <Option value="Operations Engineer">Operations Engineer (Manage Syncs &amp; Forecasting)</Option>
-              <Option value="Support Specialist">Support Specialist (Read-Only Telemetry &amp; Nudges)</Option>
-              <Option value="Billing Manager">Billing Manager (Invoices &amp; Ledger Access)</Option>
+              <Option value="ADMIN">ADMIN (Platform Super Admin)</Option>
             </Select>
           </Form.Item>
-
+          <Form.Item label="Initial Password" name="initialPassword" initialValue="Admin@2026">
+            <Input.Password />
+          </Form.Item>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, marginTop: 20 }}>
             <Button onClick={() => setIsModalOpen(false)}>Cancel</Button>
-            <Button type="primary" htmlType="submit">
-              Send Admin Invitation
+            <Button type="primary" htmlType="submit" loading={submitting}>
+              Create Admin Account
             </Button>
           </div>
         </Form>

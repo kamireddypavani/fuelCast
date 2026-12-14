@@ -182,7 +182,8 @@
   border: none !important;
 }
 
-.menu :global(.ant-menu-item) {
+.menu :global(.ant-menu-item),
+.menu :global(.ant-menu-submenu-title) {
   border-radius: 8px !important;
   margin: 3px 8px !important;
   width: calc(100% - 16px) !important;
@@ -190,6 +191,22 @@
   line-height: 38px !important;
   font-size: 13px !important;
   transition: all 0.2s ease;
+}
+
+.menu :global(.ant-menu-sub) {
+  background: transparent !important;
+}
+
+.menu :global(.ant-menu-sub .ant-menu-item) {
+  padding-left: 38px !important;
+  height: 34px !important;
+  line-height: 34px !important;
+  font-size: 12.5px !important;
+}
+
+.menu :global(.ant-menu-submenu-selected > .ant-menu-submenu-title) {
+  color: var(--primary-color) !important;
+  font-weight: 600;
 }
 
 .menu :global(.ant-menu-item-selected) {

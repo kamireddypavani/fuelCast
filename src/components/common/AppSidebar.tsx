@@ -1,33 +1,38 @@
-import React from 'react';
-import { Layout, Menu, Tooltip } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { Layout, Menu, Tooltip, type MenuProps } from 'antd';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  MapPin,
-  Fuel,
-  Kanban,
-  BellRing,
-  Truck,
-  PlusCircle,
-  Calendar,
-  ShieldAlert,
-  Building2,
-  Radio,
-  Sliders,
-  Send,
-  CreditCard,
-  LineChart,
-  UserCheck,
-  History,
-  Users,
-  ChevronLeft,
-  Sparkles,
-  Shield,
-  Gauge,
-  AlertCircle,
-} from 'lucide-react';
+  AddCircleIcon,
+  AlertCircleIcon,
+  Analytics01Icon,
+  ArrowLeftRightIcon,
+  BellIcon,
+  Building02Icon,
+  Calendar01Icon,
+  Camera01Icon,
+  CheckmarkCircle02Icon,
+  Clock01Icon,
+  CreditCardIcon,
+  DashboardSquare01Icon,
+  Edit02Icon,
+  Fuel01Icon,
+  FuelStationIcon,
+  KanbanIcon,
+  Location01Icon,
+  Message01Icon,
+  RadioIcon,
+  Settings01Icon,
+  Shield01Icon,
+  SparklesIcon,
+  TruckDeliveryIcon,
+  UserCheck01Icon,
+  UserGroupIcon,
+} from './hugeIcons';
+import { ChevronLeft } from 'lucide-react';
 import { useAppSelector } from '../../redux/hooks';
 import { FuelCastLogo } from '../FuelCastLogo';
+import { HugeIcon } from './HugeIcon';
+import { canApproveCorrections, hasModule } from '../../utils/permissions';
 import styles from './AppSidebar.module.css';
 
 const { Sider } = Layout;
@@ -37,168 +42,126 @@ interface AppSidebarProps {
   onToggleCollapse: () => void;
 }
 
+interface SidebarNavItem {
+  key: string;
+  icon: React.ReactNode;
+  label: string;
+  moduleKey?: string;
+  visible?: boolean;
+  children?: SidebarNavItem[];
+}
+
+type AntMenuItem = Required<MenuProps>['items'][number];
+
+const SHIFT_CHILD_ROUTES = new Set([
+  '/dealer/nozzles',
+  '/dealer/staff',
+  '/dealer/shifts',
+  '/dealer/handovers',
+  '/dealer/approvals',
+  '/dealer/daily-sales',
+]);
+
 export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleCollapse }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useAppSelector((state) => state.auth.user);
   const role = currentUser?.role || 'DISTRIBUTOR';
+  const hasBackendModules = (currentUser?.modules?.length || 0) > 0;
+  const allowApprovals = canApproveCorrections(currentUser);
+  const [openKeys, setOpenKeys] = useState<string[]>(() =>
+    SHIFT_CHILD_ROUTES.has(location.pathname) ? ['shift-operations'] : []
+  );
 
-  // 1. Dealer Specific Navigation Items (Only Dealer screens)
-  const dealerMenuItems = [
-    {
-      key: '/dealer/dashboard',
-      icon: <LayoutDashboard size={18} />,
-      label: 'Dashboard',
-    },
-    {
-      key: '/dealer/forecast',
-      icon: <Sparkles size={18} />,
-      label: 'AI Fuel Forecast',
-    },
-    {
-      key: '/dealer/orders',
-      icon: <Kanban size={18} />,
-      label: 'Refill Deliveries',
-    },
-    {
-      key: '/dealer/stations/new',
-      icon: <PlusCircle size={18} />,
-      label: 'Add Pump Station',
-    },
-    {
-      key: '/dealer/complaints',
-      icon: <AlertCircle size={18} />,
-      label: 'Delivery Disputes',
-    },
-    {
-      key: '/dealer/alerts',
-      icon: <BellRing size={18} />,
-      label: 'Station Alerts',
-    },
-    {
-      key: '/dealer/profile',
-      icon: <Building2 size={18} />,
-      label: 'Station Profile & Depot',
-    },
-  ];
+  const filterByModules = (items: SidebarNavItem[]): AntMenuItem[] =>
+    items.reduce<AntMenuItem[]>((acc, item) => {
+      if (item.visible === false) return acc;
+      if (item.children) {
+        const filteredChildren = filterByModules(item.children);
+        if (filteredChildren.length === 0) return acc;
+        acc.push({
+          key: item.key,
+          icon: item.icon,
+          label: item.label,
+          children: filteredChildren,
+        });
+        return acc;
+      }
+      if (hasBackendModules && item.moduleKey && !hasModule(currentUser, item.moduleKey)) {
+        return acc;
+      }
+      acc.push({ key: item.key, icon: item.icon, label: item.label });
+      return acc;
+    }, []);
 
-  // 2. Distributor Regional Network Navigation Items
-  const distributorMenuItems = [
+  // 1. Dealer / Retailer Navigation Items (with Shift Operations grouped under a collapsible category)
+  const dealerMenuItems = filterByModules([
+    { key: '/dealer/dashboard', icon: <HugeIcon icon={DashboardSquare01Icon} />, label: 'Dashboard', moduleKey: 'DASHBOARD' },
     {
-      key: '/distributor/dashboard',
-      icon: <LayoutDashboard size={18} />,
-      label: 'Dashboard',
+      key: 'shift-operations',
+      icon: <HugeIcon icon={Clock01Icon} />,
+      label: 'Shift Operations',
+      children: [
+        { key: '/dealer/nozzles', icon: <HugeIcon icon={FuelStationIcon} />, label: 'Nozzle Management', moduleKey: 'STATION_PROFILE' },
+        { key: '/dealer/staff', icon: <HugeIcon icon={UserGroupIcon} />, label: 'Staff Management', moduleKey: 'STAFF_MANAGEMENT' },
+        { key: '/dealer/shifts', icon: <HugeIcon icon={Clock01Icon} />, label: 'Shift Configuration', moduleKey: 'STAFF_MANAGEMENT' },
+        { key: '/dealer/handovers', icon: <HugeIcon icon={ArrowLeftRightIcon} />, label: 'Shift Handovers', moduleKey: 'SHIFTS_READINGS' },
+        { key: '/dealer/approvals', icon: <HugeIcon icon={CheckmarkCircle02Icon} />, label: 'Reading Approvals', moduleKey: 'SHIFTS_READINGS', visible: allowApprovals },
+        { key: '/dealer/daily-sales', icon: <HugeIcon icon={Analytics01Icon} />, label: 'Daily Sales', moduleKey: 'SHIFTS_READINGS' },
+      ],
     },
-    {
-      key: '/distributor/dashboard/map',
-      icon: <MapPin size={18} />,
-      label: 'Network Map',
-    },
-    {
-      key: '/distributor/pumps/pump-1',
-      icon: <Fuel size={18} />,
-      label: 'Station Tanks',
-    },
-    {
-      key: '/distributor/orders',
-      icon: <Kanban size={18} />,
-      label: 'Refill Pipeline',
-    },
-    /* Commented out Alerts menu as requested
-    {
-      key: '/distributor/alerts',
-      icon: <BellRing size={18} />,
-      label: 'Alerts',
-    },
-    */
-    {
-      key: '/distributor/profile',
-      icon: <Truck size={18} />,
-      label: 'Tanker Fleet',
-    },
-    {
-      key: '/distributor/clients',
-      icon: <Users size={18} />,
-      label: 'Retailer Management',
-    },
-    {
-      key: '/distributor/complaints',
-      icon: <AlertCircle size={18} />,
-      label: 'Retailer Assistance',
-    },
-    {
-      key: '/distributor/calendar',
-      icon: <Calendar size={18} />,
-      label: 'Refill Schedule',
-    },
-  ];
+    { key: '/dealer/forecast', icon: <HugeIcon icon={SparklesIcon} />, label: 'AI Fuel Forecast', moduleKey: 'AI_FUEL_FORECAST' },
+    { key: '/dealer/orders', icon: <HugeIcon icon={KanbanIcon} />, label: 'Refill Deliveries', moduleKey: 'REFILL_DELIVERIES' },
+    { key: '/dealer/stations/new', icon: <HugeIcon icon={AddCircleIcon} />, label: 'Add Pump Station', moduleKey: 'STATION_NETWORK' },
+    { key: '/dealer/complaints', icon: <HugeIcon icon={AlertCircleIcon} />, label: 'Delivery Disputes', moduleKey: 'DELIVERY_DISPUTES' },
+    { key: '/dealer/alerts', icon: <HugeIcon icon={BellIcon} />, label: 'Station Alerts', moduleKey: 'STATION_ALERTS' },
+    { key: '/dealer/profile', icon: <HugeIcon icon={Building02Icon} />, label: 'Station Profile & Depot', moduleKey: 'STATION_PROFILE' },
+  ]);
 
-  // 3. Admin Global SaaS Navigation Items
-  const adminMenuItems = [
-    {
-      key: '/admin/dashboard',
-      icon: <ShieldAlert size={18} />,
-      label: 'Platform Overview',
-    },
-    {
-      key: '/admin/pumps',
-      icon: <Fuel size={18} />,
-      label: 'All Pumps Registry',
-    },
-    {
-      key: '/admin/distributors',
-      icon: <Building2 size={18} />,
-      label: 'Distributor Directory',
-    },
-    {
-      key: '/admin/connections',
-      icon: <Radio size={18} />,
-      label: 'Data Connections',
-    },
-    {
-      key: '/admin/settings',
-      icon: <Sliders size={18} />,
-      label: 'Master Settings',
-    },
-    {
-      key: '/admin/notifications',
-      icon: <Send size={18} />,
-      label: 'WhatsApp Hub',
-    },
-    {
-      key: '/admin/billing',
-      icon: <CreditCard size={18} />,
-      label: 'Billing & Ledger',
-    },
-    {
-      key: '/admin/ai-accuracy',
-      icon: <LineChart size={18} />,
-      label: 'AI Forecast Accuracy',
-    },
-    {
-      key: '/admin/roles',
-      icon: <UserCheck size={18} />,
-      label: 'Team & Roles',
-    },
-    {
-      key: '/admin/users',
-      icon: <Users size={18} />,
-      label: 'User Directory',
-    },
-    {
-      key: '/admin/audit',
-      icon: <History size={18} />,
-      label: 'Audit & Compliance',
-    },
-  ];
+  // 2. Staff / Bunk Manager Navigation Items
+  const staffMenuItems = filterByModules([
+    { key: '/staff/readings', icon: <HugeIcon icon={Camera01Icon} />, label: 'OCR Meter Readings', moduleKey: 'SHIFTS_READINGS' },
+    { key: '/staff/handovers', icon: <HugeIcon icon={ArrowLeftRightIcon} />, label: 'Shift Handovers', moduleKey: 'SHIFTS_READINGS' },
+    { key: '/staff/edit-requests', icon: <HugeIcon icon={Edit02Icon} />, label: 'Reading Edit Requests', moduleKey: 'SHIFTS_READINGS' },
+    { key: '/staff/handover-monitoring', icon: <HugeIcon icon={Shield01Icon} />, label: 'Handover Monitoring', visible: allowApprovals },
+    { key: '/staff/approvals', icon: <HugeIcon icon={CheckmarkCircle02Icon} />, label: 'Reading Approvals', visible: allowApprovals },
+  ]);
 
-  // The sidebar renders ONLY the menu items for the logged-in user's role
+  // 3. Distributor Regional Network Navigation Items
+  const distributorMenuItems = filterByModules([
+    { key: '/distributor/dashboard', icon: <HugeIcon icon={DashboardSquare01Icon} />, label: 'Dashboard', moduleKey: 'DASHBOARD' },
+    { key: '/distributor/dashboard/map', icon: <HugeIcon icon={Location01Icon} />, label: 'Network Map', moduleKey: 'NETWORK_MAP' },
+    { key: '/distributor/pumps/pump-1', icon: <HugeIcon icon={Fuel01Icon} />, label: 'Station Tanks', moduleKey: 'STATION_TANKS' },
+    { key: '/distributor/orders', icon: <HugeIcon icon={KanbanIcon} />, label: 'Refill Pipeline', moduleKey: 'REFILL_PIPELINE' },
+    { key: '/distributor/profile', icon: <HugeIcon icon={TruckDeliveryIcon} />, label: 'Tanker Fleet', moduleKey: 'TANKER_FLEET' },
+    { key: '/distributor/clients', icon: <HugeIcon icon={UserGroupIcon} />, label: 'Retailer Management', moduleKey: 'RETAILER_MANAGEMENT' },
+    { key: '/distributor/complaints', icon: <HugeIcon icon={AlertCircleIcon} />, label: 'Retailer Assistance', moduleKey: 'RETAILER_ASSISTANCE' },
+    { key: '/distributor/calendar', icon: <HugeIcon icon={Calendar01Icon} />, label: 'Refill Schedule', moduleKey: 'REFILL_SCHEDULE' },
+  ]);
+
+  // 4. Admin Global SaaS Navigation Items
+  const adminMenuItems = filterByModules([
+    { key: '/admin/dashboard', icon: <HugeIcon icon={Shield01Icon} />, label: 'Platform Overview', moduleKey: 'DASHBOARD' },
+    { key: '/admin/pumps', icon: <HugeIcon icon={Fuel01Icon} />, label: 'All Pumps Registry', moduleKey: 'ALL_PUMPS_REGISTRY' },
+    { key: '/admin/distributors', icon: <HugeIcon icon={Building02Icon} />, label: 'Distributor Directory', moduleKey: 'DISTRIBUTOR_DIRECTORY' },
+    { key: '/admin/connections', icon: <HugeIcon icon={RadioIcon} />, label: 'Data Connections', moduleKey: 'DATA_CONNECTIONS' },
+    { key: '/admin/settings', icon: <HugeIcon icon={Settings01Icon} />, label: 'Master Settings', moduleKey: 'MASTER_SETTINGS' },
+    { key: '/admin/notifications', icon: <HugeIcon icon={Message01Icon} />, label: 'WhatsApp Hub', moduleKey: 'WHATSAPP_HUB' },
+    { key: '/admin/billing', icon: <HugeIcon icon={CreditCardIcon} />, label: 'Billing & Ledger', moduleKey: 'BILLING_LEDGER' },
+    { key: '/admin/ai-accuracy', icon: <HugeIcon icon={Analytics01Icon} />, label: 'AI Forecast Accuracy', moduleKey: 'AI_FORECAST_ACCURACY' },
+    { key: '/admin/roles', icon: <HugeIcon icon={UserCheck01Icon} />, label: 'Team & Roles', moduleKey: 'ROLES_RBAC' },
+    { key: '/admin/users', icon: <HugeIcon icon={UserGroupIcon} />, label: 'User Directory', moduleKey: 'USERS' },
+    { key: '/admin/audit', icon: <HugeIcon icon={Clock01Icon} />, label: 'Audit & Compliance', moduleKey: 'AUDIT_COMPLIANCE' },
+  ]);
+
   const menuItems =
     role === 'ADMIN'
       ? adminMenuItems
       : role === 'DEALER'
         ? dealerMenuItems
-        : distributorMenuItems;
+        : role === 'STAFF'
+          ? staffMenuItems
+          : distributorMenuItems;
 
   const roleMeta = {
     ADMIN: {
@@ -206,23 +169,38 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleColla
       name: currentUser?.tenantName || 'FuelCast Global SaaS',
       className: styles.personaAdmin,
       letter: 'A',
-      icon: <Shield size={16} />,
+      icon: <HugeIcon icon={Shield01Icon} size={16} />,
     },
     DISTRIBUTOR: {
       badge: 'Regional Distributor',
       name: currentUser?.tenantName || 'Krishna Petroleum',
       className: styles.personaDistributor,
       letter: 'D',
-      icon: <Building2 size={16} />,
+      icon: <HugeIcon icon={Building02Icon} size={16} />,
     },
     DEALER: {
       badge: 'Station Retailer',
-      name: currentUser?.stationName || 'Sharma Fuels (Benz Circle)',
+      name: currentUser?.stationName || 'Sharma Fuels',
       className: styles.personaDealer,
       letter: 'R',
-      icon: <Gauge size={16} />,
+      icon: <HugeIcon icon={FuelStationIcon} size={16} />,
+    },
+    STAFF: {
+      badge: currentUser?.isBunkManager ? 'Bunk Manager' : 'Station Staff',
+      name: currentUser?.name || 'Station Attendant',
+      className: styles.personaDealer,
+      letter: currentUser?.isBunkManager ? 'M' : 'S',
+      icon: <HugeIcon icon={Camera01Icon} size={16} />,
     },
   }[role];
+
+  useEffect(() => {
+    if (!collapsed && SHIFT_CHILD_ROUTES.has(location.pathname)) {
+      void Promise.resolve().then(() => {
+        setOpenKeys((prev) => (prev.includes('shift-operations') ? prev : [...prev, 'shift-operations']));
+      });
+    }
+  }, [collapsed, location.pathname]);
 
   return (
     <Sider
@@ -294,7 +272,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed, onToggleColla
         <Menu
           mode="inline"
           selectedKeys={[location.pathname]}
-          onClick={({ key }) => navigate(key)}
+          openKeys={collapsed ? [] : openKeys}
+          onOpenChange={(keys) => setOpenKeys(keys)}
+          onClick={({ key }) => {
+            if (key.startsWith('/')) navigate(key);
+          }}
           items={menuItems}
           className={styles.menu}
         />

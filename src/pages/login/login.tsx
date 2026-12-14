@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Form, Input, Button, Card, message } from 'antd';
+import React, { useState, useEffect } from 'react';
+import { Form, Input, Button, Card, Modal } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import {
   UserOutlined,
@@ -12,9 +12,11 @@ import {
   SafetyCertificateOutlined,
   ArrowRightOutlined,
 } from '@ant-design/icons';
-import { Shield, Building2, Gauge } from 'lucide-react';
-import { useAppDispatch } from '../../redux/hooks';
-import { switchRole, type UserRole } from '../../redux/slices/authSlice';
+import { useAppDispatch, useAppSelector } from '../../redux/hooks';
+import { jwtToUserSession, loginAsUser, setUserModules, type UserRole } from '../../redux/slices/authSlice';
+import { authService } from '../../services/authService';
+import { getAccessToken, getApiErrorMessage } from '../../services/apiClient';
+import { showToast } from '../../utils/toast';
 import { FuelCastLogo } from '../../components/FuelCastLogo';
 import { FuelStationIllustration } from './FuelStationIllustration';
 import styles from './login.module.css';
@@ -24,69 +26,87 @@ interface LoginFormValues {
   accessKeyToken: string;
 }
 
-const DEFAULT_CREDENTIALS: Record<UserRole, { email: string; label: string }> = {
-  ADMIN: {
-    email: 'admin@fuelcast.in',
-    label: 'Platform Administrator (Aditya Reddy)',
-  },
-  DISTRIBUTOR: {
-    email: 'distributor@krishnafuels.in',
-    label: 'Regional Distributor (Anil Varma)',
-  },
-  DEALER: {
-    email: 'dealer@sharmafuels.in',
-    label: 'Station Retailer (Ramesh Sharma)',
-  },
-};
+function resolveLandingRoute(role: UserRole): string {
+  if (role === 'ADMIN') return '/admin/dashboard';
+  if (role === 'DEALER') return '/dealer/dashboard';
+  if (role === 'STAFF') return '/staff/readings';
+  return '/distributor/dashboard';
+}
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
+  const auth = useAppSelector((state) => state.auth);
   const [form] = Form.useForm<LoginFormValues>();
-  const [selectedRole, setSelectedRole] = useState<UserRole>('DEALER');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
 
-  const handleRoleSelect = (role: UserRole) => {
-    setSelectedRole(role);
-    form.setFieldsValue({
-      accountIdentifier: DEFAULT_CREDENTIALS[role].email,
-      accessKeyToken: '••••••••••',
-    });
-  };
+  // Forgot Password OTP Modal State
+  const [forgotOpen, setForgotOpen] = useState<boolean>(false);
+  const [otpSent, setOtpSent] = useState<boolean>(false);
+  const [forgotLoading, setForgotLoading] = useState<boolean>(false);
+  const [forgotForm] = Form.useForm();
+
+  useEffect(() => {
+    if (auth.isAuthenticated && auth.user && getAccessToken()) {
+      navigate(resolveLandingRoute(auth.user.role), { replace: true });
+    }
+  }, [auth.isAuthenticated, auth.user, navigate]);
 
   const onFinish = async (values: LoginFormValues) => {
     setIsLoading(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      const input = (values.accountIdentifier || '').toLowerCase();
-
-      // Resolve role from email or selected role
-      let roleToLogin: UserRole = selectedRole;
-      if (input.includes('admin')) {
-        roleToLogin = 'ADMIN';
-      } else if (input.includes('dist') || input.includes('krishna') || input.includes('anil')) {
-        roleToLogin = 'DISTRIBUTOR';
-      } else if (input.includes('dealer') || input.includes('sharma') || input.includes('ramesh')) {
-        roleToLogin = 'DEALER';
+      const jwt = await authService.login(values.accountIdentifier, values.accessKeyToken);
+      const session = jwtToUserSession(jwt);
+      dispatch(loginAsUser(session));
+      if (!session.modules || session.modules.length === 0) {
+        try {
+          const mods = await authService.getMyModules();
+          dispatch(setUserModules(mods));
+        } catch {
+          // fallback safely to permissions present on JWT
+        }
       }
 
-      dispatch(switchRole(roleToLogin));
-
-      if (roleToLogin === 'ADMIN') {
-        message.success('Welcome Aditya Reddy! Entering Platform Administrator Portal.');
-        navigate('/admin/dashboard');
-      } else if (roleToLogin === 'DEALER') {
-        message.success('Welcome Ramesh Sharma! Entering Station Retailer Portal.');
-        navigate('/dealer/dashboard');
-      } else {
-        message.success('Welcome Anil Varma! Entering Regional Distributor Portal.');
-        navigate('/distributor/dashboard');
-      }
-    } catch {
-      message.error('Authentication failed. Please check your credentials.');
+      showToast.success(`Welcome ${session.name}!`);
+      navigate(resolveLandingRoute(session.role));
+    } catch (err) {
+      showToast.error(getApiErrorMessage(err, 'Authentication failed. Please check your credentials.'));
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleSendOtp = async () => {
+    const email = forgotForm.getFieldValue('email');
+    if (!email) {
+      showToast.warning('Please enter your registered email address.');
+      return;
+    }
+    setForgotLoading(true);
+    try {
+      await authService.sendForgotPasswordOtp(email);
+      setOtpSent(true);
+      showToast.success('OTP sent to your registered email address.');
+    } catch (err) {
+      showToast.error(getApiErrorMessage(err, 'Failed to send OTP'));
+    } finally {
+      setForgotLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (values: { otp: string; newPassword: string; confirmPassword: string }) => {
+    setForgotLoading(true);
+    try {
+      await authService.resetPasswordWithOtp(values.otp, values.newPassword, values.confirmPassword);
+      showToast.success('Password updated successfully. You can now log in.');
+      setForgotOpen(false);
+      setOtpSent(false);
+      forgotForm.resetFields();
+    } catch (err) {
+      showToast.error(getApiErrorMessage(err, 'Failed to reset password'));
+    } finally {
+      setForgotLoading(false);
     }
   };
 
@@ -152,35 +172,7 @@ export const LoginPage: React.FC = () => {
         <div className={styles.loginRightSection}>
           <Card className={styles.loginCard} bordered={false}>
             <h2 className={styles.welcomeTitle}>Sign In to FuelCast</h2>
-            <p className={styles.welcomeSubtitle}>Select your access portal to continue</p>
-
-            {/* Portal Role Selector */}
-            <div className={styles.roleSelectorGroup}>
-              <button
-                type="button"
-                className={`${styles.roleSelectorBtn} ${selectedRole === 'DEALER' ? styles.roleSelectorActive : ''}`}
-                onClick={() => handleRoleSelect('DEALER')}
-              >
-                <Gauge size={13} />
-                <span>Station Retailer</span>
-              </button>
-              <button
-                type="button"
-                className={`${styles.roleSelectorBtn} ${selectedRole === 'DISTRIBUTOR' ? styles.roleSelectorActive : ''}`}
-                onClick={() => handleRoleSelect('DISTRIBUTOR')}
-              >
-                <Building2 size={13} />
-                <span>Distributor</span>
-              </button>
-              <button
-                type="button"
-                className={`${styles.roleSelectorBtn} ${selectedRole === 'ADMIN' ? styles.roleSelectorActive : ''}`}
-                onClick={() => handleRoleSelect('ADMIN')}
-              >
-                <Shield size={13} />
-                <span>Admin</span>
-              </button>
-            </div>
+            <p className={styles.welcomeSubtitle}>Enter your credentials to access your assigned portal</p>
 
             <Form
               form={form}
@@ -188,10 +180,6 @@ export const LoginPage: React.FC = () => {
               onFinish={onFinish}
               requiredMark={false}
               autoComplete="off"
-              initialValues={{
-                accountIdentifier: DEFAULT_CREDENTIALS.DEALER.email,
-                accessKeyToken: '••••••••••',
-              }}
             >
               {/* Email / Username field */}
               <Form.Item
@@ -253,7 +241,10 @@ export const LoginPage: React.FC = () => {
                   className={styles.forgotLink}
                   onClick={(e) => {
                     e.preventDefault();
-                    message.info('Password reset instructions sent to your registered WhatsApp.');
+                    forgotForm.setFieldsValue({
+                      email: form.getFieldValue('accountIdentifier'),
+                    });
+                    setForgotOpen(true);
                   }}
                 >
                   Forgot password?
@@ -269,7 +260,7 @@ export const LoginPage: React.FC = () => {
                   loading={isLoading}
                   block
                 >
-                  <span>Log In to {selectedRole === 'ADMIN' ? 'Admin Portal' : selectedRole === 'DEALER' ? 'Retailer Portal' : 'Distributor Portal'}</span>
+                  <span>Log In to FuelCast</span>
                   <ArrowRightOutlined style={{ fontSize: 13, marginLeft: 6 }} />
                 </Button>
               </Form.Item>
@@ -283,6 +274,44 @@ export const LoginPage: React.FC = () => {
           </Card>
         </div>
       </div>
+
+      {/* Forgot Password Modal */}
+      <Modal
+        title="Reset Password via Email OTP"
+        open={forgotOpen}
+        onCancel={() => {
+          setForgotOpen(false);
+          setOtpSent(false);
+        }}
+        footer={null}
+        destroyOnClose
+      >
+        <Form form={forgotForm} layout="vertical" onFinish={handleResetPassword}>
+          <Form.Item label="Registered Email" name="email" rules={[{ required: true, type: 'email' }]}>
+            <Input placeholder="user@fuelcast.in" disabled={otpSent} />
+          </Form.Item>
+          {!otpSent ? (
+            <Button type="primary" onClick={handleSendOtp} loading={forgotLoading} block>
+              Send OTP
+            </Button>
+          ) : (
+            <>
+              <Form.Item label="6-Digit OTP" name="otp" rules={[{ required: true }]}>
+                <Input placeholder="Enter OTP from email" />
+              </Form.Item>
+              <Form.Item label="New Password" name="newPassword" rules={[{ required: true, min: 6 }]}>
+                <Input.Password placeholder="New password" />
+              </Form.Item>
+              <Form.Item label="Confirm Password" name="confirmPassword" rules={[{ required: true }]}>
+                <Input.Password placeholder="Confirm password" />
+              </Form.Item>
+              <Button type="primary" htmlType="submit" loading={forgotLoading} block>
+                Reset Password
+              </Button>
+            </>
+          )}
+        </Form>
+      </Modal>
     </div>
   );
 };

@@ -1,69 +1,88 @@
-import React, { useState } from 'react';
-import { Card, Typography, Table, Button, Tag, Space, Select, Input, Alert, message } from 'antd';
+import React, { useEffect, useState, useCallback } from 'react';
+import { Card, Typography, Table, Button, Tag, Space, Select, Input, Alert, Modal, message, Spin } from 'antd';
 import { SafetyCertificateOutlined, DownloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { adminService } from '../../services/adminService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import { formatRelativeTime } from '../../services/mappers';
+import type { ApplicationLogResponse } from '../../types/api';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
 
 export const AuditSecurityPage: React.FC = () => {
+  const [loading, setLoading] = useState(true);
+  const [logs, setLogs] = useState<ApplicationLogResponse[]>([]);
+  const [totalElements, setTotalElements] = useState(0);
+  const [page, setPage] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchText, setSearchText] = useState<string>('');
+  const [dsarOpen, setDsarOpen] = useState(false);
+  const [dsarUserId, setDsarUserId] = useState('');
 
-  const auditEvents = [
-    {
-      id: 'aud-109',
-      timestamp: 'Today, 11:34 AM IST',
-      category: 'Orders',
-      actor: 'Ramesh Sharma (Retailer)',
-      action: 'Confirmed 12,000 L Diesel refill order ORD-2026-8841 via WhatsApp bot.',
-      ipAddress: '49.207.214.12 (Airtel AP)',
-      severity: 'Info',
-    },
-    {
-      id: 'aud-108',
-      timestamp: 'Today, 10:15 AM IST',
-      category: 'Settings',
-      actor: 'Aditya Reddy (Super Admin)',
-      action: 'Updated safe minimum threshold for Tank 1 (Main Diesel) from 2,500 L to 3,000 L.',
-      ipAddress: '182.73.190.54 (FuelCast HQ)',
-      severity: 'Medium',
-    },
-    {
-      id: 'aud-107',
-      timestamp: 'Today, 06:15 AM IST',
-      category: 'Telemetry',
-      actor: 'IoT Sync Engine',
-      action: 'Automated batch dip ingestion: 289 of 296 retail tanks synced successfully.',
-      ipAddress: 'AWS Lambda (ap-south-1)',
-      severity: 'Info',
-    },
-    {
-      id: 'aud-106',
-      timestamp: 'Yesterday, 11:45 PM IST',
-      category: 'Auth',
-      actor: 'Unknown (IP: 103.21.144.18)',
-      action: 'Failed login attempt for user "admin@fuelcast.in". Account locked for 15 mins.',
-      ipAddress: '103.21.144.18 (ACT Fibernet)',
-      severity: 'High',
-    },
-    {
-      id: 'aud-105',
-      timestamp: 'Yesterday, 04:20 PM IST',
-      category: 'Billing',
-      actor: 'Automated Billing Cron',
-      action: 'Generated monthly GST invoice INV-2026-1101 for Krishna Fuels (₹16,954).',
-      ipAddress: 'Internal System',
-      severity: 'Info',
-    },
-  ];
+  const loadAudit = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await adminService.getAuditTrail({
+        module: selectedCategory === 'All' ? undefined : selectedCategory,
+        page,
+        size: 25,
+      });
+      setLogs(res.content || []);
+      setTotalElements(res.totalElements || 0);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load audit trail'));
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedCategory, page]);
 
-  const filteredEvents = auditEvents.filter((ev) => {
-    const matchesCategory = selectedCategory === 'All' || ev.category === selectedCategory;
-    const matchesSearch =
-      ev.action.toLowerCase().includes(searchText.toLowerCase()) ||
-      ev.actor.toLowerCase().includes(searchText.toLowerCase());
-    return matchesCategory && matchesSearch;
+  useEffect(() => {
+    void Promise.resolve().then(() => loadAudit());
+  }, [loadAudit]);
+
+  const filteredEvents = logs.filter((ev) => {
+    if (!searchText.trim()) return true;
+    const q = searchText.toLowerCase();
+    return (
+      (ev.message || '').toLowerCase().includes(q) ||
+      (ev.userName || '').toLowerCase().includes(q) ||
+      (ev.ipAddress || '').toLowerCase().includes(q) ||
+      (ev.module || '').toLowerCase().includes(q)
+    );
   });
+
+  const handleExportCsv = () => {
+    const header = 'Timestamp,Module,Operation,User,Message,IP\n';
+    const rows = filteredEvents
+      .map((e) =>
+        [e.timestamp, e.module, e.operation, e.userName || '', `"${(e.message || '').replace(/"/g, '""')}"`, e.ipAddress || ''].join(',')
+      )
+      .join('\n');
+    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fuelcast-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    message.success('Audit log exported to CSV!');
+  };
+
+  const handleDsarErasure = async () => {
+    if (!dsarUserId.trim()) {
+      message.warning('Enter a valid User UUID.');
+      return;
+    }
+    try {
+      await adminService.anonymizeUserForDsar(dsarUserId.trim());
+      message.success('User anonymized for DPDPA Right to Erasure compliance.');
+      setDsarOpen(false);
+      setDsarUserId('');
+      await loadAudit();
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to execute DSAR erasure'));
+    }
+  };
 
   const columns = [
     {
@@ -71,62 +90,45 @@ export const AuditSecurityPage: React.FC = () => {
       dataIndex: 'timestamp',
       key: 'timestamp',
       render: (time: string) => (
-        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{time}</span>
+        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{formatRelativeTime(time)}</span>
       ),
     },
     {
-      title: 'Category',
-      dataIndex: 'category',
-      key: 'category',
-      render: (cat: string) => {
-        let color = 'blue';
-        if (cat === 'Auth') color = 'red';
-        if (cat === 'Orders') color = 'green';
-        if (cat === 'Settings') color = 'orange';
-        if (cat === 'Billing') color = 'purple';
-        return <Tag color={color}>{cat}</Tag>;
-      },
+      title: 'Module',
+      dataIndex: 'module',
+      key: 'module',
+      render: (mod: string) => <Tag color="blue">{mod}</Tag>,
+    },
+    {
+      title: 'Operation',
+      dataIndex: 'operation',
+      key: 'operation',
+      render: (op: string) => <Tag>{op}</Tag>,
     },
     {
       title: 'Actor / Identity',
-      dataIndex: 'actor',
-      key: 'actor',
-      render: (actor: string) => (
-        <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>{actor}</strong>
-      ),
+      dataIndex: 'userName',
+      key: 'userName',
+      render: (actor: string) => <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>{actor || 'System'}</strong>,
     },
     {
       title: 'Action Performed',
-      dataIndex: 'action',
-      key: 'action',
-      render: (act: string) => (
-        <span style={{ color: 'var(--text-primary)', fontSize: 12 }}>{act}</span>
-      ),
+      dataIndex: 'message',
+      key: 'message',
+      render: (act: string) => <span style={{ color: 'var(--text-primary)', fontSize: 12 }}>{act}</span>,
     },
     {
       title: 'IP Address / Node',
       dataIndex: 'ipAddress',
       key: 'ipAddress',
       render: (ip: string) => (
-        <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>{ip}</span>
+        <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>{ip || '-'}</span>
       ),
-    },
-    {
-      title: 'Severity',
-      dataIndex: 'severity',
-      key: 'severity',
-      render: (sev: string) => {
-        let color = 'default';
-        if (sev === 'High') color = 'error';
-        if (sev === 'Medium') color = 'warning';
-        return <Tag color={color}>{sev}</Tag>;
-      },
     },
   ];
 
   return (
     <div style={{ paddingBottom: 40 }}>
-      {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
         <div>
           <Title level={3} style={{ margin: 0, color: 'var(--text-primary)' }}>
@@ -137,10 +139,7 @@ export const AuditSecurityPage: React.FC = () => {
           </Text>
         </div>
         <Space>
-          <Button
-            icon={<DownloadOutlined />}
-            onClick={() => message.success('Exported 30-day encrypted audit log (CSV)!')}
-          >
+          <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
             Export Log
           </Button>
           <Tag color="purple" style={{ padding: '4px 12px', fontSize: 13, borderRadius: 16 }}>
@@ -149,55 +148,30 @@ export const AuditSecurityPage: React.FC = () => {
         </Space>
       </div>
 
-      {/* DPDPA Compliance Banner */}
       <Alert
         message={
           <Space>
             <SafetyCertificateOutlined style={{ color: '#10B981', fontSize: 16 }} />
-            <strong style={{ color: 'var(--text-primary)' }}>India DPDPA (2023) Data Protection Status: Fully Compliant</strong>
+            <strong style={{ color: 'var(--text-primary)' }}>India DPDPA (2023) Data Protection Status: Active</strong>
           </Space>
         }
         description={
           <div style={{ color: 'var(--text-secondary)', marginTop: 4 }}>
-            All dealer telemetry, driver GPS tracks, and WhatsApp chat transcripts are encrypted at rest with AES-256 and stored exclusively within Indian territory (AWS ap-south-1 Hyderabad region).
+            Execute DPDPA Right to Erasure / user anonymization requests directly from this compliance console.
           </div>
         }
         type="success"
         showIcon={false}
-        style={{
-          marginBottom: 20,
-          borderRadius: 10,
-          border: '1px solid rgba(16,185,129,0.3)',
-          background: 'rgba(16,185,129,0.08)',
-        }}
+        style={{ marginBottom: 20, borderRadius: 10, border: '1px solid rgba(16,185,129,0.3)', background: 'rgba(16,185,129,0.08)' }}
         action={
-          <Space>
-            <Button
-              size="small"
-              onClick={() => message.info('DSAR Subject Access Request portal ready.')}
-            >
-              Handle DSAR
-            </Button>
-            <Button
-              size="small"
-              danger
-              onClick={() => message.info('Right to Erasure compliance request tool opened.')}
-            >
-              Right to Erasure
-            </Button>
-          </Space>
+          <Button size="small" danger onClick={() => setDsarOpen(true)}>
+            Right to Erasure
+          </Button>
         }
       />
 
-      {/* Audit Log Table */}
-      <Card
-        style={{
-          background: 'var(--panel-bg)',
-          borderColor: 'var(--border-color)',
-          borderRadius: 12,
-        }}
-      >
-        <div style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'center' }}>
+      <Card style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-color)', borderRadius: 12 }}>
+        <div style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           <Input
             placeholder="Search audit actions, actors, or IP addresses..."
             prefix={<SearchOutlined />}
@@ -208,30 +182,55 @@ export const AuditSecurityPage: React.FC = () => {
           />
           <Select
             value={selectedCategory}
-            onChange={setSelectedCategory}
-            style={{ width: 160 }}
+            onChange={(val) => {
+              setSelectedCategory(val);
+              setPage(0);
+            }}
+            style={{ width: 180 }}
           >
-            <Option value="All">All Categories</Option>
-            <Option value="Orders">Orders</Option>
-            <Option value="Telemetry">Telemetry</Option>
-            <Option value="Settings">Settings</Option>
-            <Option value="Auth">Authentication</Option>
-            <Option value="Billing">Billing</Option>
+            <Option value="All">All Modules</Option>
+            <Option value="AUTHENTICATION">Authentication</Option>
+            <Option value="REFILL_ORDER">Refill Orders</Option>
+            <Option value="STATION">Stations</Option>
+            <Option value="ADMIN">Admin</Option>
           </Select>
           <div style={{ marginLeft: 'auto' }}>
             <Text style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-              Showing {filteredEvents.length} events
+              Showing {filteredEvents.length} of {totalElements} events
             </Text>
           </div>
         </div>
 
-        <Table
-          dataSource={filteredEvents}
-          columns={columns}
-          rowKey="id"
-          pagination={{ pageSize: 10 }}
-        />
+        {loading ? (
+          <div style={{ padding: 40, textAlign: 'center' }}><Spin /></div>
+        ) : (
+          <Table
+            dataSource={filteredEvents}
+            columns={columns}
+            rowKey="id"
+            pagination={{
+              current: page + 1,
+              pageSize: 25,
+              total: totalElements,
+              onChange: (p) => setPage(p - 1),
+            }}
+          />
+        )}
       </Card>
+
+      <Modal
+        title="DPDPA Right to Erasure (User Anonymization)"
+        open={dsarOpen}
+        onCancel={() => setDsarOpen(false)}
+        onOk={handleDsarErasure}
+        okText="Anonymize User"
+        okButtonProps={{ danger: true }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <Text type="secondary">Enter the User UUID to anonymize PII fields in compliance with DPDPA:</Text>
+          <Input placeholder="User UUID" value={dsarUserId} onChange={(e) => setDsarUserId(e.target.value)} />
+        </div>
+      </Modal>
     </div>
   );
 };

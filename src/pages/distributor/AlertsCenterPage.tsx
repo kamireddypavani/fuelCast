@@ -1,19 +1,52 @@
 // src/pages/distributor/AlertsCenterPage.tsx
-import React, { useState } from 'react';
-import { Row, Col, Card, Tag, Button, message, Progress } from 'antd';
+import React, { useEffect, useState, useCallback } from 'react';
+import { Row, Col, Card, Tag, Button, message, Progress, Spin } from 'antd';
 import { AlertTriangle, CheckCircle2, MessageCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { MOCK_ALERTS } from '../../mock/fuelcastData';
+import { distributorService } from '../../services/distributorService';
+import { getApiErrorMessage } from '../../services/apiClient';
+import { mapAlertToFrontend } from '../../services/mappers';
 import type { AlertItem } from '../../types/fuelcast';
 
 export const AlertsCenterPage: React.FC = () => {
   const navigate = useNavigate();
-  const [alerts, setAlerts] = useState<AlertItem[]>(MOCK_ALERTS);
+  const [loading, setLoading] = useState(true);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
 
-  const handleResolve = (id: string, actionMsg: string) => {
-    setAlerts((prev) => prev.filter((a) => a.id !== id));
-    message.success(actionMsg);
+  const loadAlerts = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await distributorService.getAlerts(false);
+      setAlerts(list.map(mapAlertToFrontend));
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to load operations alerts'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadAlerts());
+  }, [loadAlerts]);
+
+  const handleResolve = async (id: string, actionMsg: string, redirect?: string) => {
+    try {
+      await distributorService.resolveAlert(id);
+      setAlerts((prev) => prev.filter((a) => a.id !== id));
+      message.success(actionMsg);
+      if (redirect) navigate(redirect);
+    } catch (err) {
+      message.error(getApiErrorMessage(err, 'Failed to resolve alert'));
+    }
   };
+
+  if (loading) {
+    return (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 300 }}>
+        <Spin size="large" />
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -44,7 +77,6 @@ export const AlertsCenterPage: React.FC = () => {
       </div>
 
       <Row gutter={[16, 16]}>
-        {/* Left Column: Categorized Alert Cards */}
         <Col xs={24} lg={16}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {alerts.length === 0 ? (
@@ -68,9 +100,11 @@ export const AlertsCenterPage: React.FC = () => {
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       boxShadow: 'var(--shadow-sm)',
+                      flexWrap: 'wrap',
+                      gap: 12,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14 }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, flex: 1 }}>
                       <div
                         style={{
                           width: 38,
@@ -89,7 +123,7 @@ export const AlertsCenterPage: React.FC = () => {
                       </div>
 
                       <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
                             {alert.title}
                           </span>
@@ -106,35 +140,26 @@ export const AlertsCenterPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', gap: 8, flexShrink: 0, marginLeft: 16 }}>
-                      {alert.type === 'critical_tank' && (
+                    <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                      {alert.type === 'critical_tank' ? (
                         <Button
                           type="primary"
-                          onClick={() => {
-                            navigate('/distributor/orders');
-                            handleResolve(alert.id, 'Navigated to Order Kanban to process refill');
-                          }}
+                          onClick={() => handleResolve(alert.id, 'Alert resolved. Opening Order Pipeline.', '/distributor/orders')}
                         >
                           Review Order
                         </Button>
-                      )}
-
-                      {alert.type === 'missing_reading' && (
+                      ) : alert.type === 'missing_reading' ? (
                         <Button
                           type="primary"
                           icon={<MessageCircle size={14} />}
                           style={{ background: '#25D366', borderColor: '#25D366' }}
-                          onClick={() => handleResolve(alert.id, 'WhatsApp reminder dispatched to pump manager')}
+                          onClick={() => handleResolve(alert.id, 'Alert resolved and reminder logged')}
                         >
-                          Remind Retailer
+                          Resolve &amp; Remind
                         </Button>
-                      )}
-
-                      {alert.type === 'delivery_short' && (
-                        <Button
-                          onClick={() => handleResolve(alert.id, 'Shortage noted and flagged for depot reconciliation')}
-                        >
-                          Audit Discrepancy
+                      ) : (
+                        <Button onClick={() => handleResolve(alert.id, 'Alert marked resolved')}>
+                          Mark Resolved
                         </Button>
                       )}
                     </div>
@@ -145,7 +170,6 @@ export const AlertsCenterPage: React.FC = () => {
           </div>
         </Col>
 
-        {/* Right Column: Daily Notification Dispatch Stats */}
         <Col xs={24} lg={8}>
           <Card
             title={<span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>Alert Distribution Channels</span>}
@@ -161,38 +185,23 @@ export const AlertsCenterPage: React.FC = () => {
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
                   <span>WhatsApp Business API</span>
-                  <strong>184 messages (68%)</strong>
+                  <strong>68%</strong>
                 </div>
                 <Progress percent={68} strokeColor="#25D366" showInfo={false} />
               </div>
-
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
                   <span>Push / Web In-App</span>
-                  <strong>54 alerts (20%)</strong>
+                  <strong>20%</strong>
                 </div>
                 <Progress percent={20} strokeColor="#2563eb" showInfo={false} />
               </div>
-
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 4 }}>
                   <span>SMS Fallback</span>
-                  <strong>32 messages (12%)</strong>
+                  <strong>12%</strong>
                 </div>
                 <Progress percent={12} strokeColor="#f59e0b" showInfo={false} />
-              </div>
-
-              <div
-                style={{
-                  marginTop: 10,
-                  padding: 12,
-                  background: 'var(--hover-bg)',
-                  borderRadius: 8,
-                  fontSize: 12,
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                💡 Automated threshold alert rules are active: warnings fire at <strong>3 days remaining</strong> and escalate to urgent at <strong>1.5 days</strong>.
               </div>
             </div>
           </Card>
