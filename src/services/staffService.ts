@@ -3,12 +3,34 @@ import { apiClient, unwrap } from './apiClient';
 import type {
   ApiResponse,
   CorrectionRequestResponse,
+  FuelTestingRecordResponse,
   MeterReadingResponse,
+  OcrMeterExtractionResponse,
   ShiftAssignmentResponse,
   ShiftHandoverResponse,
+  ShiftPaymentCollectionResponse,
   StaffProfileResponse,
   UploadedFileResponse,
 } from '../types/api';
+
+export interface ShiftPaymentPayload {
+  cashAmount: number;
+  upiAmount: number;
+  cardAmount: number;
+  expectedSalesAmount: number;
+  remarks?: string;
+}
+
+export interface FuelTestingPayload {
+  dispensingPointId: string;
+  shiftAssignmentId?: string;
+  authorizedLiters: number;
+  beforeReadingLiters: number;
+  afterReadingLiters: number;
+  returnedToTankLiters: number;
+  ocrImageUrl?: string;
+  staffExplanation?: string;
+}
 
 export interface OpeningReadingPayload {
   shiftAssignmentId: string;
@@ -174,6 +196,27 @@ export const staffService = {
   confirmHandover(handoverId: string, payload?: { party?: 'OUTGOING' | 'INCOMING'; notes?: string }) {
     return unwrap<ShiftHandoverResponse>(
       apiClient.post<ApiResponse<ShiftHandoverResponse>>(`/staff/handovers/${handoverId}/confirm`, payload ?? {})
+    );
+  },
+
+  submitShiftPayment(assignmentId: string, payload: ShiftPaymentPayload) {
+    return unwrap<ShiftPaymentCollectionResponse>(
+      apiClient.post<ApiResponse<ShiftPaymentCollectionResponse>>(`/staff/shifts/${assignmentId}/payments`, payload)
+    );
+  },
+
+  recordFuelTesting(payload: FuelTestingPayload) {
+    return unwrap<FuelTestingRecordResponse>(
+      apiClient.post<ApiResponse<FuelTestingRecordResponse>>('/staff/fuel-testing', payload)
+    );
+  },
+
+  extractMeterReadingOcr(imageUrl: string, dispensingPointId?: string) {
+    return unwrap<OcrMeterExtractionResponse>(
+      apiClient.post<ApiResponse<OcrMeterExtractionResponse>>('/staff/ocr/extract', {
+        imageUrl,
+        ...(dispensingPointId ? { dispensingPointId } : {}),
+      })
     );
   },
 };

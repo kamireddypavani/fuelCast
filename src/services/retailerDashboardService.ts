@@ -16,7 +16,9 @@ import {
 import type {
   BackendFuelType,
   DispensingPointResponse,
+  FuelEvaporationRecordResponse,
   FuelTankResponse,
+  FuelTestingRecordResponse,
   MeterReadingResponse,
   RefillOrderResponse,
   ShiftAssignmentResponse,
@@ -57,6 +59,9 @@ export function saveTankCutoffOverride(stationId: string, tankId: string, cutoff
   } catch {
     // ignore storage errors
   }
+  void retailerService
+    .updateTankConfig(stationId, tankId, { reorderThresholdLiters: cutoffLiters })
+    .catch(() => undefined);
 }
 
 function buildDeterministicTestingRecords(
@@ -267,7 +272,7 @@ export const retailerDashboardService = {
   },
 
   async loadDashboardData(station: StationResponse, selectedDate: string): Promise<RetailerDashboardData> {
-    const [nozzles, assignments, readings, orders, tankHistories] = await Promise.all([
+    const [nozzles, assignments, readings, orders, tankHistories, apiTesting, apiEvaporation] = await Promise.all([
       retailerService.getDispensingPoints(station.id).catch(() => [] as DispensingPointResponse[]),
       retailerService.getShiftAssignments(station.id, selectedDate).catch(() => [] as ShiftAssignmentResponse[]),
       retailerService.getStationReadings(station.id).catch(() => [] as MeterReadingResponse[]),
@@ -282,6 +287,10 @@ export const retailerDashboardService = {
           }
         })
       ),
+      retailerService.getFuelTesting(station.id, selectedDate).catch(() => null as FuelTestingRecordResponse[] | null),
+      retailerService
+        .getEvaporationRecords(station.id, selectedDate)
+        .catch(() => null as FuelEvaporationRecordResponse[] | null),
     ]);
 
     const cutoffOverrides = getStoredCutoffOverrides(station.id);
@@ -318,9 +327,11 @@ export const retailerDashboardService = {
       const ext = extById.get(t.id);
       const configuredCutoff =
         cutoffOverrides[t.id] ??
-        (ext?.reorderThresholdLiters && ext.reorderThresholdLiters > 0
-          ? ext.reorderThresholdLiters
-          : Math.min(cap, DEFAULT_REORDER_CUTOFF_LITERS));
+        (t.reorderThresholdLiters && t.reorderThresholdLiters > 0
+          ? Number(t.reorderThresholdLiters)
+          : ext?.reorderThresholdLiters && ext.reorderThresholdLiters > 0
+            ? ext.reorderThresholdLiters
+            : Math.min(cap, DEFAULT_REORDER_CUTOFF_LITERS));
 
       const metrics = calculateTankFillMetrics(cur, cap, configuredCutoff);
       const sensorAvailable = Boolean(latestSensor) || telemetryConnected;
@@ -458,8 +469,57 @@ export const retailerDashboardService = {
     });
 
     const pumps = groupNozzlesIntoPumps(nozzles, tanks, assignments, readings);
-    const testingRecords = buildDeterministicTestingRecords(station.id, selectedDate, pumps, tanks);
-    const evaporationRecords = buildDeterministicEvaporationRecords(tanks);
+    const testingRecords: FuelTestingRecord[] =
+      apiTesting && apiTesting.length > 0
+        ? apiTesting.map((tr) => ({
+            id: tr.id,
+            date: tr.businessDate,
+            fuelType: tr.fuelType,
+            fuelLabel: mapFuelTypeLabel(tr.fuelType),
+            pumpId: tr.pumpId || 'pump-default',
+            pumpName: tr.pumpName || 'Pump 01',
+            nozzleCode: tr.pointCode,
+            nozzleName: tr.nozzleName,
+            shiftName: tr.shiftName || 'Shift',
+            staffName: tr.staffName || 'Station Attendant',
+            beforeReadingLiters: tr.beforeReadingLiters,
+            afterReadingLiters: tr.afterReadingLiters,
+            authorizedLiters: tr.authorizedLiters,
+            actualLiters: tr.actualLiters,
+            excessLiters: tr.excessLiters,
+            returnedToTankLiters: tr.returnedToTankLiters,
+            afterOcrImageUrl: tr.ocrImageUrl,
+            staffExplanation: tr.staffExplanation || '',
+            reviewStatus:
+              tr.reviewStatus === 'VERIFIED'
+                ? 'Approved'
+                : tr.excessLiters > 0
+                  ? 'Flagged Excess'
+                  : 'Pending Review',
+            recordedAt: tr.testedAt,
+            isMockRecord: false,
+          }))
+        : buildDeterministicTestingRecords(station.id, selectedDate, pumps, tanks);
+
+    const evaporationRecords: FuelEvaporationRecord[] =
+      apiEvaporation && apiEvaporation.length > 0
+        ? apiEvaporation.map((ev) => ({
+            fuelType: ev.fuelType,
+            fuelLabel: mapFuelTypeLabel(ev.fuelType),
+            reportedEvaporationLiters: ev.reportedLiters,
+            verifiedEvaporationLiters: ev.verifiedLiters,
+            pendingVerificationLiters: ev.pendingLiters,
+            unexplainedLossLiters: 0,
+            status:
+              ev.status === 'VERIFIED'
+                ? 'Verified'
+                : ev.pendingLiters > 0
+                  ? 'Pending Verification'
+                  : 'Attention Required',
+            isMockRecord: false,
+          }))
+        : buildDeterministicEvaporationRecords(tanks);
+
     const testingSummaryRows = aggregateTestingAndEvaporation(testingRecords, evaporationRecords);
 
     const recentDeliveries = orders.filter((o) => o.stationId === station.id).slice(0, 6);
