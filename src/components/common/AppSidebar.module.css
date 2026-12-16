@@ -12,6 +12,13 @@
   transition: width 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+.sider :global(.ant-layout-sider-children) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
 .logoContainer {
   height: 56px;
   display: flex;
@@ -163,6 +170,7 @@
 /* Scrollable Menu Area */
 .menuScrollArea {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   margin-top: 4px;

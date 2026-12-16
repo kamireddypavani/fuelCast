@@ -2,11 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Drawer, Layout, Menu, Tooltip, type MenuProps } from 'antd';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
-  AddCircleIcon,
   AlertCircleIcon,
   Analytics01Icon,
   ArrowLeftRightIcon,
-  BellIcon,
   Building02Icon,
   Calendar01Icon,
   Camera01Icon,
@@ -59,7 +57,6 @@ type AntMenuItem = Required<MenuProps>['items'][number];
 const SHIFT_CHILD_ROUTES = new Set([
   '/dealer/nozzles',
   '/dealer/staff',
-  '/dealer/shifts',
   '/dealer/handovers',
   '/dealer/approvals',
   '/dealer/daily-sales',
@@ -114,7 +111,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       children: [
         { key: '/dealer/nozzles', icon: <HugeIcon icon={FuelStationIcon} />, label: 'Nozzle Management', moduleKey: 'STATION_PROFILE' },
         { key: '/dealer/staff', icon: <HugeIcon icon={UserGroupIcon} />, label: 'Staff Management', moduleKey: 'STAFF_MANAGEMENT' },
-        { key: '/dealer/shifts', icon: <HugeIcon icon={Clock01Icon} />, label: 'Shift Configuration', moduleKey: 'STAFF_MANAGEMENT' },
         { key: '/dealer/handovers', icon: <HugeIcon icon={ArrowLeftRightIcon} />, label: 'Shift Handovers', moduleKey: 'SHIFTS_READINGS' },
         { key: '/dealer/approvals', icon: <HugeIcon icon={CheckmarkCircle02Icon} />, label: 'Reading Approvals', moduleKey: 'SHIFTS_READINGS', visible: allowApprovals },
         { key: '/dealer/daily-sales', icon: <HugeIcon icon={Analytics01Icon} />, label: 'Daily Sales', moduleKey: 'SHIFTS_READINGS' },
@@ -123,10 +119,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
     },
     { key: '/dealer/forecast', icon: <HugeIcon icon={SparklesIcon} />, label: 'AI Fuel Forecast', moduleKey: 'AI_FUEL_FORECAST' },
     { key: '/dealer/orders', icon: <HugeIcon icon={KanbanIcon} />, label: 'Refill Deliveries', moduleKey: 'REFILL_DELIVERIES' },
-    { key: '/dealer/stations/new', icon: <HugeIcon icon={AddCircleIcon} />, label: 'Add Pump Station', moduleKey: 'STATION_NETWORK' },
-    { key: '/dealer/complaints', icon: <HugeIcon icon={AlertCircleIcon} />, label: 'Delivery Disputes', moduleKey: 'DELIVERY_DISPUTES' },
-    { key: '/dealer/alerts', icon: <HugeIcon icon={BellIcon} />, label: 'Station Alerts', moduleKey: 'STATION_ALERTS' },
-    { key: '/dealer/profile', icon: <HugeIcon icon={Building02Icon} />, label: 'Station Profile & Depot', moduleKey: 'STATION_PROFILE' },
   ]);
 
   // 2. Staff / Bunk Manager Navigation Items

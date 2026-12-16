@@ -20,7 +20,6 @@ import { DealerComplaintsPage } from './pages/dealer/DealerComplaintsPage';
 import { DealerAiForecastPage } from './pages/dealer/DealerAiForecastPage';
 import { DealerNozzleManagementPage } from './pages/dealer/DealerNozzleManagementPage';
 import { DealerStaffManagementPage } from './pages/dealer/DealerStaffManagementPage';
-import { DealerShiftConfigurationPage } from './pages/dealer/DealerShiftConfigurationPage';
 import { DealerHandoverMonitoringPage } from './pages/dealer/DealerHandoverMonitoringPage';
 import { DealerReadingApprovalsPage } from './pages/dealer/DealerReadingApprovalsPage';
 import { DealerDailySalesPage } from './pages/dealer/DealerDailySalesPage';
@@ -202,11 +201,7 @@ const router = createBrowserRouter([
       },
       {
         path: 'dealer/shifts',
-        element: (
-          <RoleRoute role="DEALER">
-            <DealerShiftConfigurationPage />
-          </RoleRoute>
-        ),
+        element: <Navigate to="/dealer/staff?tab=shifts" replace />,
       },
       {
         path: 'dealer/handovers',
