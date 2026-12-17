@@ -16,10 +16,7 @@ import type {
   DispensingPointResponse,
   DisputeDashboardResponse,
   DisputeTicketResponse,
-  FuelEvaporationRecordResponse,
-  FuelPumpResponse,
   FuelTankResponse,
-  FuelTestingRecordResponse,
   MeterReadingResponse,
   OperationalAlertResponse,
   RefillOrderResponse,
@@ -28,9 +25,7 @@ import type {
   ShiftAssignmentResponse,
   ShiftConfigResponse,
   ShiftHandoverResponse,
-  ShiftPaymentCollectionResponse,
   StaffProfileResponse,
-  StationFuelPriceResponse,
   StationResponse,
   TankSensorReadingResponse,
 } from '../types/api';
@@ -74,37 +69,11 @@ export interface CreateRefillPayload {
 }
 
 export interface DispensingPointPayload {
-  pumpId?: string;
   tankId: string;
   pointCode: string;
   name: string;
   dispensingUnitName?: string;
   initialTotalizerLiters?: number;
-  initialImageUrl?: string;
-  isActive?: boolean;
-}
-
-export interface FuelPumpPayload {
-  pumpCode: string;
-  pumpName: string;
-  manufacturer?: string;
-  modelNumber?: string;
-  serialNumber?: string;
-  installationDate?: string;
-  isActive?: boolean;
-}
-
-export interface TankConfigUpdatePayload {
-  tankName?: string;
-  minSafeBufferLiters?: number;
-  reorderThresholdLiters?: number;
-  isActive?: boolean;
-}
-
-export interface FuelPriceUpdatePayload {
-  fuelType: BackendFuelType;
-  label?: string;
-  pricePerLiter: number;
 }
 
 export interface OnboardStaffPayload {
@@ -115,7 +84,6 @@ export interface OnboardStaffPayload {
   phoneNumber?: string;
   employeeCode?: string;
   designation?: string;
-  preferredShiftId?: string;
   preferredShiftType?: BackendShiftType;
   emergencyContact?: string;
   joiningDate?: string;
@@ -131,7 +99,6 @@ export interface UpdateStaffPayload {
   lastName?: string;
   phoneNumber?: string;
   designation?: string;
-  preferredShiftId?: string;
   preferredShiftType?: BackendShiftType;
   emergencyContact?: string;
   isBunkManager?: boolean;
@@ -502,88 +469,6 @@ export const retailerService = {
   finalizeDailySales(stationId: string, date?: string) {
     return unwrap<DailySalesSummaryResponse>(
       apiClient.post<ApiResponse<DailySalesSummaryResponse>>(`/retailer/stations/${stationId}/daily-sales/finalize`, null, {
-        params: date ? { date } : undefined,
-      })
-    );
-  },
-
-  // --- 10. Pumps, Tank Cutoffs, Fuel Prices, Payments, Testing & Evaporation (Spring Boot Contracts) ---
-  getPumps(stationId: string) {
-    return unwrap<FuelPumpResponse[]>(
-      apiClient.get<ApiResponse<FuelPumpResponse[]>>(`/retailer/stations/${stationId}/pumps`)
-    );
-  },
-
-  createPump(stationId: string, payload: FuelPumpPayload) {
-    return unwrap<FuelPumpResponse>(
-      apiClient.post<ApiResponse<FuelPumpResponse>>(`/retailer/stations/${stationId}/pumps`, payload)
-    );
-  },
-
-  updatePump(stationId: string, pumpId: string, payload: Partial<FuelPumpPayload>) {
-    return unwrap<FuelPumpResponse>(
-      apiClient.put<ApiResponse<FuelPumpResponse>>(`/retailer/stations/${stationId}/pumps/${pumpId}`, payload)
-    );
-  },
-
-  updatePumpStatus(stationId: string, pumpId: string, isActive: boolean) {
-    return unwrap<FuelPumpResponse>(
-      apiClient.patch<ApiResponse<FuelPumpResponse>>(`/retailer/stations/${stationId}/pumps/${pumpId}/status`, {
-        isActive,
-      })
-    );
-  },
-
-  updateTankConfig(stationId: string, tankId: string, payload: TankConfigUpdatePayload) {
-    return unwrap<FuelTankResponse>(
-      apiClient.patch<ApiResponse<FuelTankResponse>>(`/retailer/stations/${stationId}/tanks/${tankId}/config`, payload)
-    );
-  },
-
-  getFuelPrices(stationId: string) {
-    return unwrap<StationFuelPriceResponse[]>(
-      apiClient.get<ApiResponse<StationFuelPriceResponse[]>>(`/retailer/stations/${stationId}/fuel-prices`)
-    );
-  },
-
-  updateFuelPrices(stationId: string, prices: FuelPriceUpdatePayload[]) {
-    return unwrap<StationFuelPriceResponse[]>(
-      apiClient.put<ApiResponse<StationFuelPriceResponse[]>>(`/retailer/stations/${stationId}/fuel-prices`, prices)
-    );
-  },
-
-  getShiftPayments(stationId: string, date?: string) {
-    return unwrap<ShiftPaymentCollectionResponse[]>(
-      apiClient.get<ApiResponse<ShiftPaymentCollectionResponse[]>>(`/retailer/stations/${stationId}/payments`, {
-        params: date ? { date } : undefined,
-      })
-    );
-  },
-
-  getFuelTesting(stationId: string, date?: string) {
-    return unwrap<FuelTestingRecordResponse[]>(
-      apiClient.get<ApiResponse<FuelTestingRecordResponse[]>>(`/retailer/stations/${stationId}/fuel-testing`, {
-        params: date ? { date } : undefined,
-      })
-    );
-  },
-
-  reviewFuelTesting(
-    stationId: string,
-    testingId: string,
-    payload: { reviewStatus: 'VERIFIED' | 'REVIEW_REQUIRED'; reviewNotes?: string }
-  ) {
-    return unwrap<FuelTestingRecordResponse>(
-      apiClient.post<ApiResponse<FuelTestingRecordResponse>>(
-        `/retailer/stations/${stationId}/fuel-testing/${testingId}/review`,
-        payload
-      )
-    );
-  },
-
-  getEvaporationRecords(stationId: string, date?: string) {
-    return unwrap<FuelEvaporationRecordResponse[]>(
-      apiClient.get<ApiResponse<FuelEvaporationRecordResponse[]>>(`/retailer/stations/${stationId}/evaporation`, {
         params: date ? { date } : undefined,
       })
     );

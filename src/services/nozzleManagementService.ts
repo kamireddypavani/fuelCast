@@ -9,8 +9,6 @@ import { mapFuelTypeLabel } from './mappers';
 import { formatTime12h } from '../utils/shiftCalculations';
 import type {
   DispensingPointResponse,
-  FuelPumpResponse,
-  FuelTestingRecordResponse,
   MeterReadingResponse,
   ShiftAssignmentResponse,
   ShiftConfigResponse,
@@ -169,7 +167,7 @@ export const nozzleManagementService = {
     const station = stations.find((s) => s.id === stationId) || stations[0];
     if (!station) return null;
 
-    const [dispensingPoints, readings, todayAssignments, allAssignments, shiftConfigs, staffList, backendPumps, backendTesting] =
+    const [dispensingPoints, readings, todayAssignments, allAssignments, shiftConfigs, staffList] =
       await Promise.all([
         retailerService.getDispensingPoints(station.id),
         retailerService.getStationReadings(station.id).catch(() => [] as MeterReadingResponse[]),
@@ -177,8 +175,6 @@ export const nozzleManagementService = {
         retailerService.getShiftAssignments(station.id).catch(() => [] as ShiftAssignmentResponse[]),
         retailerService.getShiftConfigs(station.id).catch(() => [] as ShiftConfigResponse[]),
         retailerService.getStaffList({ stationId: station.id }).catch(() => [] as StaffProfileResponse[]),
-        retailerService.getPumps(station.id).catch(() => null as FuelPumpResponse[] | null),
-        retailerService.getFuelTesting(station.id).catch(() => null as FuelTestingRecordResponse[] | null),
       ]);
 
     const tanks = shiftOperationsService.getStationTankConfigs(station.id, station.tanks || []);
@@ -192,28 +188,9 @@ export const nozzleManagementService = {
     const pumpById = new Map<string, PumpMetadata>();
     const pumpByName = new Map<string, PumpMetadata>();
 
-    (backendPumps || []).forEach((bp) => {
-      const mapped: PumpMetadata = {
-        id: bp.id,
-        stationId: station.id,
-        pumpName: bp.pumpName,
-        pumpCode: bp.pumpCode,
-        manufacturer: bp.manufacturer,
-        modelNumber: bp.modelNumber,
-        serialNumber: bp.serialNumber,
-        installationDate: bp.installationDate,
-        isActive: bp.isActive ?? bp.active ?? true,
-        isLocalOnly: false,
-      };
-      pumpById.set(mapped.id, mapped);
-      pumpByName.set(mapped.pumpName.trim().toLowerCase(), mapped);
-    });
-
     storedPumps.forEach((p) => {
-      if (!pumpById.has(p.id) && !pumpByName.has(p.pumpName.trim().toLowerCase())) {
-        pumpById.set(p.id, p);
-        pumpByName.set(p.pumpName.trim().toLowerCase(), p);
-      }
+      pumpById.set(p.id, p);
+      pumpByName.set(p.pumpName.trim().toLowerCase(), p);
     });
 
     // Discover pumps dynamically from backend dispensingUnitName
@@ -274,7 +251,6 @@ export const nozzleManagementService = {
       const fallbackUnitName =
         dp.dispensingUnitName?.trim() || `Pump ${String(Math.floor(idx / 2) + 1).padStart(2, '0')}`;
       const resolvedPump =
-        (dp.pumpId && pumpById.get(dp.pumpId)) ||
         (extra?.pumpId && pumpById.get(extra.pumpId)) ||
         pumpByName.get(fallbackUnitName.toLowerCase()) ||
         allPumpsMeta[0];
@@ -371,31 +347,7 @@ export const nozzleManagementService = {
 
     managedNozzles.forEach((nozzle) => {
       const nReadings = rawReadingsByNozzle.get(nozzle.id) || [];
-      const nozzleApiTesting = (backendTesting || []).filter((t) => t.dispensingPointId === nozzle.id);
-      const testRecords: NozzleTestingRecord[] =
-        nozzleApiTesting.length > 0
-          ? nozzleApiTesting.map((tr) => ({
-              id: tr.id,
-              nozzleId: tr.dispensingPointId,
-              testedAt: tr.testedAt,
-              staffName: tr.staffName || 'Station Attendant',
-              shiftName: tr.shiftName || 'Shift',
-              reason: tr.staffExplanation || 'Meter calibration check',
-              authorizedLiters: tr.authorizedLiters,
-              beforeReadingLiters: tr.beforeReadingLiters,
-              afterReadingLiters: tr.afterReadingLiters,
-              actualLiters: tr.actualLiters,
-              excessLiters: tr.excessLiters,
-              returnedToTankLiters: tr.returnedToTankLiters,
-              verificationStatus:
-                tr.reviewStatus === 'VERIFIED'
-                  ? 'Approved'
-                  : tr.excessLiters > 0
-                    ? 'Discrepancy - Review Required'
-                    : 'Pending Verification',
-              ocrImageUrl: tr.ocrImageUrl,
-            }))
-          : buildDeterministicTestingForNozzle(nozzle, nReadings);
+      const testRecords = buildDeterministicTestingForNozzle(nozzle, nReadings);
       testingByNozzle[nozzle.id] = testRecords;
       const totalTestQty = testRecords.reduce((s, t) => s + t.actualLiters, 0);
 
@@ -499,26 +451,9 @@ export const nozzleManagementService = {
       seenNozzleCodes.add(nCode);
     }
 
-    let createdPumpId = `pump-${stationId}-${Date.now()}`;
-    let persistedBackendPump = false;
-    try {
-      const apiPump = await retailerService.createPump(stationId, {
-        pumpCode: payload.pumpCode.trim().toUpperCase(),
-        pumpName: payload.pumpName.trim(),
-        manufacturer: payload.manufacturer?.trim() || undefined,
-        modelNumber: payload.modelNumber?.trim() || undefined,
-        serialNumber: payload.serialNumber?.trim() || undefined,
-        installationDate: payload.installationDate,
-        isActive: payload.isActive,
-      });
-      createdPumpId = apiPump.id;
-      persistedBackendPump = true;
-    } catch {
-      // Fallback to local pump metadata when /pumps endpoint is not yet deployed
-    }
-
+    const newPumpId = `pump-${stationId}-${Date.now()}`;
     const newPumpMeta: PumpMetadata = {
-      id: createdPumpId,
+      id: newPumpId,
       stationId,
       pumpName: payload.pumpName.trim(),
       pumpCode: payload.pumpCode.trim().toUpperCase(),
@@ -527,29 +462,25 @@ export const nozzleManagementService = {
       serialNumber: payload.serialNumber?.trim() || undefined,
       installationDate: payload.installationDate,
       isActive: payload.isActive,
-      isLocalOnly: !persistedBackendPump && nozzleList.length === 0,
+      isLocalOnly: nozzleList.length === 0,
     };
 
-    if (!persistedBackendPump) {
-      const currentStore = readPumpStore(stationId);
-      writePumpStore(stationId, [...currentStore, newPumpMeta]);
-    }
+    const currentStore = readPumpStore(stationId);
+    writePumpStore(stationId, [...currentStore, newPumpMeta]);
 
     for (const n of nozzleList) {
       const created = await retailerService.createDispensingPoint(stationId, {
-        pumpId: persistedBackendPump ? createdPumpId : undefined,
         tankId: n.tankId,
         pointCode: n.pointCode.trim().toUpperCase(),
         name: n.name.trim(),
         dispensingUnitName: newPumpMeta.pumpName,
         initialTotalizerLiters: n.initialTotalizerLiters,
-        initialImageUrl: n.initialImageUrl,
       });
       if (!n.isActive || !newPumpMeta.isActive) {
         await retailerService.updateDispensingPointStatus(stationId, created.id, false);
       }
       writeNozzleExtra(stationId, created.id, {
-        pumpId: createdPumpId,
+        pumpId: newPumpId,
         initialTotalizerLiters: n.initialTotalizerLiters,
         initialImageUrl: n.initialImageUrl,
       });
@@ -563,19 +494,6 @@ export const nozzleManagementService = {
   ): Promise<void> {
     if (!payload.isActive && pump.hasActiveShiftAssignment) {
       throw new Error('Cannot deactivate pump while one of its nozzles is in an active shift.');
-    }
-
-    try {
-      await retailerService.updatePump(stationId, pump.id, {
-        pumpName: payload.pumpName.trim(),
-        manufacturer: payload.manufacturer?.trim() || undefined,
-        modelNumber: payload.modelNumber?.trim() || undefined,
-        serialNumber: payload.serialNumber?.trim() || undefined,
-        installationDate: payload.installationDate,
-        isActive: payload.isActive,
-      });
-    } catch {
-      // Fallback to local pump metadata when /pumps endpoint is not yet deployed
     }
 
     const currentStore = readPumpStore(stationId);

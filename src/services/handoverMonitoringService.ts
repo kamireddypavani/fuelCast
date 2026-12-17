@@ -18,7 +18,6 @@ import type {
   MeterReadingResponse,
   ShiftConfigResponse,
   ShiftHandoverResponse,
-  ShiftPaymentCollectionResponse,
   StaffProfileResponse,
 } from '../types/api';
 import type { ManagedNozzle, ManagedPump, NozzleTestingRecord } from '../types/nozzleManagement';
@@ -100,10 +99,8 @@ function groupLiveBackendHandovers(params: {
   nozzles: ManagedNozzle[];
   testingByNozzle: Record<string, NozzleTestingRecord[]>;
   fuelPrices: FuelPriceConfig[];
-  apiPayments: ShiftPaymentCollectionResponse[] | null;
 }): GroupedShiftHandover[] {
-  const { stationId, stationName, handovers, readings, shifts, nozzles, testingByNozzle, fuelPrices, apiPayments } =
-    params;
+  const { stationId, stationName, handovers, readings, shifts, nozzles, testingByNozzle, fuelPrices } = params;
   const readingById = new Map(readings.map((r) => [r.id, r]));
   const readingByAssignNozzle = new Map<string, MeterReadingResponse>();
   readings.forEach((r) => {
@@ -114,16 +111,8 @@ function groupLiveBackendHandovers(params: {
   const nozzleById = new Map(nozzles.map((n) => [n.id, n]));
   const priceMap = new Map(fuelPrices.map((p) => [p.fuelType, p.pricePerLiter]));
   const shiftByName = new Map(shifts.map((s) => [s.name.toLowerCase(), s]));
-  const localPayments = shiftOperationsService.getPaymentCollections(stationId);
-  const paymentByShift = new Map<
-    string,
-    Pick<
-      ShiftPaymentCollectionResponse,
-      'cashAmount' | 'upiAmount' | 'cardAmount' | 'totalCollected' | 'expectedSalesAmount' | 'paymentDifference' | 'remarks'
-    >
-  >();
-  localPayments.forEach((p) => paymentByShift.set(p.shiftAssignmentId, p));
-  (apiPayments || []).forEach((p) => paymentByShift.set(p.shiftAssignmentId, p));
+  const payments = shiftOperationsService.getPaymentCollections(stationId);
+  const paymentByShift = new Map(payments.map((p) => [p.shiftAssignmentId, p]));
   const handoverMeta = shiftOperationsService.getHandoverDetailsMap(stationId);
 
   const buckets = new Map<string, ShiftHandoverResponse[]>();
@@ -605,27 +594,16 @@ export const handoverMonitoringService = {
     nozzles: ManagedNozzle[];
     shifts: ShiftConfigResponse[];
   }> {
-    const [rawHandovers, readings, rawShifts, staff, nozzleWorkspace, apiPayments, apiFuelPrices] = await Promise.all([
+    const [rawHandovers, readings, rawShifts, staff, nozzleWorkspace] = await Promise.all([
       retailerService.getStationHandovers(stationId).catch(() => [] as ShiftHandoverResponse[]),
       retailerService.getStationReadings(stationId).catch(() => [] as MeterReadingResponse[]),
       retailerService.getShiftConfigs(stationId).catch(() => [] as ShiftConfigResponse[]),
       retailerService.getStaffList({ stationId }).catch(() => [] as StaffProfileResponse[]),
       nozzleManagementService.loadStationWorkspace(stationId),
-      retailerService.getShiftPayments(stationId).catch(() => null),
-      retailerService.getFuelPrices(stationId).catch(() => null),
     ]);
 
     const shifts = shiftOperationsService.mergeShiftConfigs(rawShifts);
-    const localPrices = shiftOperationsService.getFuelPrices(stationId);
-    const fuelPrices: FuelPriceConfig[] =
-      apiFuelPrices && apiFuelPrices.length > 0
-        ? apiFuelPrices.map((p) => ({
-            fuelType: p.fuelType,
-            label: p.label || mapFuelTypeLabel(p.fuelType),
-            pricePerLiter: p.pricePerLiter,
-            updatedAt: p.updatedAt,
-          }))
-        : localPrices;
+    const fuelPrices = shiftOperationsService.getFuelPrices(stationId);
     const pumps = nozzleWorkspace?.pumps || [];
     const nozzles = nozzleWorkspace?.nozzles || [];
     const testingByNozzle = nozzleWorkspace?.testingByNozzle || {};
@@ -641,7 +619,6 @@ export const handoverMonitoringService = {
             nozzles,
             testingByNozzle,
             fuelPrices,
-            apiPayments,
           })
         : buildScheduleDerivedHandovers({
             stationId,

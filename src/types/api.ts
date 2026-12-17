@@ -111,15 +111,12 @@ export interface DispensingPointResponse {
   id: string;
   stationId: string;
   stationName?: string;
-  pumpId?: string;
   tankId: string;
   tankName?: string;
   pointCode: string;
   name: string;
   dispensingUnitName?: string;
   fuelType: BackendFuelType;
-  initialTotalizerLiters?: number;
-  initialImageUrl?: string;
   currentTotalizerLiters: number;
   active?: boolean;
   isActive?: boolean;
@@ -134,7 +131,6 @@ export interface FuelTankResponse {
   currentVolumeLiters: number;
   capacityLiters: number;
   minSafeBufferLiters: number;
-  reorderThresholdLiters?: number;
   avgDailySalesLiters: number;
   freeUllageLiters: number;
   probeCode?: string;
@@ -144,8 +140,6 @@ export interface FuelTankResponse {
   daysLeft: number;
   hoursUntilSafeBreach: number;
   riskStatus: BackendTankRiskStatus;
-  active?: boolean;
-  isActive?: boolean;
   lastDipSyncAt?: string;
 }
 
@@ -595,7 +589,6 @@ export interface StaffProfileResponse {
   email: string;
   phoneNumber?: string;
   designation: string;
-  preferredShiftId?: string;
   preferredShiftType: BackendShiftType;
   emergencyContact?: string;
   joiningDate?: string;
@@ -749,93 +742,4 @@ export interface DailySalesSummaryResponse {
   calculatedAt?: string;
   lastRecalculatedAt?: string;
 }
-
-export interface FuelPumpResponse {
-  id: string;
-  stationId: string;
-  pumpCode: string;
-  pumpName: string;
-  manufacturer?: string;
-  modelNumber?: string;
-  serialNumber?: string;
-  installationDate?: string;
-  active?: boolean;
-  isActive?: boolean;
-  createdAt?: string;
-}
-
-export interface StationFuelPriceResponse {
-  id?: string;
-  stationId: string;
-  fuelType: BackendFuelType;
-  label?: string;
-  pricePerLiter: number;
-  effectiveFrom?: string;
-  updatedAt?: string;
-}
-
-export interface ShiftPaymentCollectionResponse {
-  id: string;
-  stationId: string;
-  shiftAssignmentId: string;
-  staffProfileId: string;
-  staffName?: string;
-  businessDate: string;
-  cashAmount: number;
-  upiAmount: number;
-  cardAmount: number;
-  totalCollected: number;
-  expectedSalesAmount: number;
-  paymentDifference: number;
-  remarks?: string;
-  submittedAt: string;
-}
-
-export interface FuelTestingRecordResponse {
-  id: string;
-  stationId: string;
-  pumpId?: string;
-  pumpName?: string;
-  dispensingPointId: string;
-  pointCode: string;
-  nozzleName: string;
-  shiftAssignmentId?: string;
-  shiftName?: string;
-  staffProfileId?: string;
-  staffName?: string;
-  fuelType: BackendFuelType;
-  businessDate: string;
-  authorizedLiters: number;
-  beforeReadingLiters: number;
-  afterReadingLiters: number;
-  actualLiters: number;
-  excessLiters: number;
-  returnedToTankLiters: number;
-  ocrImageUrl?: string;
-  staffExplanation?: string;
-  reviewStatus: 'VERIFIED' | 'REVIEW_REQUIRED' | 'PENDING_REVIEW' | string;
-  testedAt: string;
-}
-
-export interface FuelEvaporationRecordResponse {
-  id: string;
-  stationId: string;
-  tankId?: string;
-  tankName?: string;
-  fuelType: BackendFuelType;
-  businessDate: string;
-  reportedLiters: number;
-  verifiedLiters: number;
-  pendingLiters: number;
-  status: 'VERIFIED' | 'PARTIAL' | 'PENDING' | string;
-  notes?: string;
-}
-
-export interface OcrMeterExtractionResponse {
-  extractedValue: number;
-  confidence?: number;
-  rawText?: string;
-  imageUrl?: string;
-}
-
 

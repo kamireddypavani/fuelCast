@@ -3,7 +3,6 @@
 // All mock/local-persisted data is isolated here so it can be replaced seamlessly with backend API calls.
 
 import { retailerService, type ShiftConfigPayload } from './retailerService';
-import { staffService } from './staffService';
 import type {
   BackendFuelType,
   FuelTankResponse,
@@ -220,15 +219,6 @@ export const shiftOperationsService = {
       all.unshift(saved);
     }
     writeJson(STORAGE_KEYS.PAYMENT_COLLECTIONS, all);
-    void staffService
-      .submitShiftPayment(record.shiftAssignmentId, {
-        cashAmount: record.cashAmount,
-        upiAmount: record.upiAmount,
-        cardAmount: record.cardAmount,
-        expectedSalesAmount: record.expectedSalesAmount,
-        remarks: record.remarks,
-      })
-      .catch(() => undefined);
     return saved;
   },
 

@@ -114,31 +114,18 @@ export const DealerDailySalesPage: React.FC = () => {
     setRefreshing(true);
     try {
       const dateStr = businessDate.format('YYYY-MM-DD');
-      const [
-        sales,
-        hist,
-        readList,
-        assignList,
-        cfgList,
-        handoverList,
-        nozzleList,
-        stfList,
-        updatedStations,
-        apiPrices,
-        apiPayments,
-      ] = await Promise.all([
-        retailerService.getDailySales(selectedStationId, dateStr),
-        retailerService.getDailySalesHistory(selectedStationId),
-        retailerService.getStationReadings(selectedStationId),
-        retailerService.getShiftAssignments(selectedStationId, dateStr),
-        retailerService.getShiftConfigs(selectedStationId),
-        retailerService.getStationHandovers(selectedStationId, { date: dateStr }),
-        retailerService.getDispensingPoints(selectedStationId),
-        retailerService.getStaffList({ stationId: selectedStationId }),
-        retailerService.getStations(),
-        retailerService.getFuelPrices(selectedStationId).catch(() => null),
-        retailerService.getShiftPayments(selectedStationId, dateStr).catch(() => null),
-      ]);
+      const [sales, hist, readList, assignList, cfgList, handoverList, nozzleList, stfList, updatedStations] =
+        await Promise.all([
+          retailerService.getDailySales(selectedStationId, dateStr),
+          retailerService.getDailySalesHistory(selectedStationId),
+          retailerService.getStationReadings(selectedStationId),
+          retailerService.getShiftAssignments(selectedStationId, dateStr),
+          retailerService.getShiftConfigs(selectedStationId),
+          retailerService.getStationHandovers(selectedStationId, { date: dateStr }),
+          retailerService.getDispensingPoints(selectedStationId),
+          retailerService.getStaffList({ stationId: selectedStationId }),
+          retailerService.getStations(),
+        ]);
 
       setDailySales(sales);
       setHistory(hist);
@@ -149,71 +136,8 @@ export const DealerDailySalesPage: React.FC = () => {
       setNozzles(nozzleList);
       setStaffList(stfList);
       setStations(updatedStations);
-      const localPrices = shiftOperationsService.getFuelPrices(selectedStationId);
-      const resolvedPrices =
-        apiPrices && apiPrices.length > 0
-          ? apiPrices.map((p) => ({
-              fuelType: p.fuelType,
-              label: p.label || mapFuelTypeLabel(p.fuelType),
-              pricePerLiter: p.pricePerLiter,
-              updatedAt: p.updatedAt,
-            }))
-          : localPrices;
-      setFuelPrices(resolvedPrices);
-
-      const localPayments = shiftOperationsService.getPaymentCollections(selectedStationId, dateStr);
-      if (apiPayments && apiPayments.length > 0) {
-        const assignMap = new Map(assignList.map((a) => [a.id, a]));
-        const nozzleMap = new Map(nozzleList.map((n) => [n.id, n]));
-        const priceLookup = new Map(resolvedPrices.map((pr) => [pr.fuelType, pr.pricePerLiter]));
-        setPayments(
-          apiPayments.map((p) => {
-            const assign = assignMap.get(p.shiftAssignmentId);
-            const shiftReadings = readList.filter(
-              (r): r is MeterReadingResponse & { dispensingPointId: string } =>
-                r.shiftAssignmentId === p.shiftAssignmentId && Boolean(r.dispensingPointId)
-            );
-            return {
-              id: p.id,
-              shiftAssignmentId: p.shiftAssignmentId,
-              stationId: p.stationId,
-              businessDate: p.businessDate,
-              shiftName: assign?.shiftName || 'Shift',
-              staffProfileId: p.staffProfileId,
-              staffName: p.staffName || assign?.staffName || 'Staff',
-              cashAmount: p.cashAmount,
-              upiAmount: p.upiAmount,
-              cardAmount: p.cardAmount,
-              totalCollected: p.totalCollected,
-              expectedSalesAmount: p.expectedSalesAmount,
-              paymentDifference: p.paymentDifference,
-              remarks: p.remarks,
-              nozzleBreakdown: shiftReadings.map((r) => {
-                const nz = nozzleMap.get(r.dispensingPointId);
-                const open = Number(r.openingTotalizerLiters || 0);
-                const close = Number(r.closingTotalizerLiters ?? open);
-                const sold = Number(r.consumedLiters ?? Math.max(0, close - open));
-                const rate = priceLookup.get(r.fuelType) ?? 0;
-                return {
-                  dispensingPointId: r.dispensingPointId,
-                  pointCode: nz?.pointCode || 'NZ',
-                  pointName: nz?.name || r.dispensingPointName || 'Nozzle',
-                  fuelType: r.fuelType,
-                  openingLiters: open,
-                  closingLiters: close,
-                  fuelSoldLiters: sold,
-                  ratePerLiter: rate,
-                  expectedAmount: Math.round(sold * rate * 100) / 100,
-                };
-              }),
-              submittedAt: p.submittedAt,
-              persistedToBackend: true,
-            };
-          })
-        );
-      } else {
-        setPayments(localPayments);
-      }
+      setPayments(shiftOperationsService.getPaymentCollections(selectedStationId, dateStr));
+      setFuelPrices(shiftOperationsService.getFuelPrices(selectedStationId));
       const st = updatedStations.find((s) => s.id === selectedStationId) || updatedStations[0];
       setTankConfigs(shiftOperationsService.getStationTankConfigs(selectedStationId, st?.tanks || []));
     } catch (err) {
@@ -516,18 +440,6 @@ export const DealerDailySalesPage: React.FC = () => {
       ...p,
       pricePerLiter: Number(values[p.fuelType] ?? p.pricePerLiter),
     }));
-    try {
-      await retailerService.updateFuelPrices(
-        selectedStationId,
-        updated.map((p) => ({
-          fuelType: p.fuelType,
-          label: p.label,
-          pricePerLiter: p.pricePerLiter,
-        }))
-      );
-    } catch {
-      // Fall back to local persistence when /fuel-prices endpoint is not yet deployed
-    }
     const saved = shiftOperationsService.saveFuelPrices(selectedStationId, updated);
     setFuelPrices(saved);
     setPriceModalOpen(false);
